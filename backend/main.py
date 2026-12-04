@@ -49,6 +49,49 @@ app.add_middleware(
 )
 
 
+
+# DE-ORBIT cloud history storage. Credentials stay on the backend (Render env vars).
+def _supabase_config():
+    base = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not base or not key:
+        raise HTTPException(status_code=503, detail="ยังไม่ได้ตั้งค่า Supabase สำหรับ DE-ORBIT บน Backend")
+    return base, key
+
+
+def _supabase_request(method: str, path: str, payload=None, prefer: str = "return=minimal"):
+    base, key = _supabase_config()
+    url = base + "/rest/v1/" + path.lstrip("/")
+    body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {"apikey": key, "Authorization": "Bearer " + key,
+               "Accept": "application/json", "Content-Type": "application/json",
+               "Prefer": prefer}
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as response:
+            raw = response.read().decode("utf-8", errors="replace")
+            return raw, dict(response.headers.items())
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:500]
+        raise HTTPException(status_code=503, detail="Supabase DE-ORBIT: " + detail) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="เชื่อมต่อ Supabase DE-ORBIT ไม่สำเร็จ: " + str(exc)[:240]) from exc
+
+
+def _persist_omm_snapshot(result: dict):
+    captured = datetime.now(timezone.utc).isoformat()
+    catalog = {"norad_id": result["catalog_id"], "object_name": result["name"],
+               "last_seen_at": captured}
+    _supabase_request("POST", "satellite_catalog?on_conflict=norad_id", catalog,
+                      "resolution=merge-duplicates,return=minimal")
+    snapshot = {"norad_id": result["catalog_id"], "object_name": result["name"],
+                "epoch_utc": result["epoch_utc"], "captured_at_utc": captured,
+                "source": result.get("source", "Unknown"),
+                "source_url": result.get("source_url", ""),
+                "omm_fields": result["omm_fields"], "raw_response": result}
+    _supabase_request("POST", "omm_snapshots", snapshot, "return=minimal")
+
+
 class AtmosphereRequest(BaseModel):
     time_utc: datetime
     latitude_deg: float = Field(ge=-90, le=90)
@@ -741,8 +784,42 @@ def get_latest_omm(catalog_id: int):
         "fetched_at_utc": datetime.now(timezone.utc).isoformat(),
         "cache": {"hit": False, "ttl_seconds": _TLE_CACHE_TTL_SECONDS},
     }
+    _persist_omm_snapshot(result)
     _OMM_SOURCE_CACHE[catalog_id] = (now, result)
     return result
+
+
+@app.get("/api/v1/omm/catalog")
+def list_omm_catalog():
+    raw, _ = _supabase_request("GET", "satellite_catalog?select=norad_id,object_name,first_seen_at,last_seen_at&order=last_seen_at.desc")
+    return {"items": json.loads(raw or "[]")}
+
+
+@app.get("/api/v1/omm/{catalog_id}/history")
+def get_omm_history(catalog_id: int, limit: int = 100, offset: int = 0):
+    if not 1 <= catalog_id <= 999999:
+        raise HTTPException(status_code=422, detail="Catalog ID ต้องอยู่ในช่วง 1–999999")
+    if not 1 <= limit <= 500 or offset < 0:
+        raise HTTPException(status_code=422, detail="limit ต้องอยู่ระหว่าง 1–500 และ offset ต้องไม่ติดลบ")
+    query = (f"omm_snapshots?select=id,norad_id,object_name,epoch_utc,captured_at_utc,source,source_url,omm_fields,raw_response"
+             f"&norad_id=eq.{catalog_id}&order=captured_at_utc.desc&limit={limit}&offset={offset}")
+    raw, headers = _supabase_request("GET", query, prefer="count=exact")
+    content_range = next((v for k, v in headers.items() if k.lower() == "content-range"), "")
+    try:
+        total = int(content_range.rsplit("/", 1)[1])
+    except Exception:
+        total = len(json.loads(raw or "[]"))
+    items = json.loads(raw or "[]")
+    return {"items": items, "total": total, "limit": limit, "offset": offset,
+            "has_more": offset + len(items) < total}
+
+
+@app.delete("/api/v1/omm/catalog/{catalog_id}")
+def delete_omm_catalog_item(catalog_id: int):
+    if not 1 <= catalog_id <= 999999:
+        raise HTTPException(status_code=422, detail="Catalog ID ต้องอยู่ในช่วง 1–999999")
+    _supabase_request("DELETE", f"satellite_catalog? norad_id=eq.{catalog_id}".replace("? ", "?"))
+    return {"deleted": True, "norad_id": catalog_id}
 
 @app.post("/api/v1/atmosphere")
 def atmosphere(req: AtmosphereRequest):

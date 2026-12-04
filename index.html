@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="theme-color" content="#0c1445">
-<title>Thai Re-entry Predictor v5.2 Unified TLE/OMM Alpha</title>
+<title>DE-ORBIT | Orbital Decay Monitor</title>
 <script src="https://cdn.tailwindcss.com/3.4.17"></script>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -29,8 +29,8 @@ body{background:linear-gradient(135deg,#0c1445 0%,#1a1a2e 50%,#16213e 100%);min-
     <div class="flex items-center space-x-3">
       <div class="w-12 h-12 bg-blue-500 rounded-full flex items-center justify-center pulse text-2xl">🛰️</div>
       <div>
-        <h1 class="text-xl font-bold neon">Re-entry Predictor</h1>
-        <p class="text-xs text-blue-200">v5.2 Unified TLE/OMM Alpha | <span id="status" class="text-yellow-400">กำลังโหลด...</span></p>
+        <h1 class="text-xl font-bold neon">DE-ORBIT</h1>
+        <p class="text-xs text-blue-200">Orbital Decay Monitor | <span id="status" class="text-yellow-400">กำลังโหลด...</span></p>
       </div>
     </div>
     <button onclick="refreshAll(true)" aria-label="อัปเดตข้อมูล" class="glass px-3 py-2 rounded-lg text-sm">🔄</button>
@@ -84,7 +84,7 @@ body{background:linear-gradient(135deg,#0c1445 0%,#1a1a2e 50%,#16213e 100%);min-
 
   <div class="flex space-x-2 overflow-x-auto pb-1">
     <button onclick="showTab('map',this)" class="tab-btn tab-active px-4 py-2 rounded-lg text-sm whitespace-nowrap">🗺️ แผนที่</button>
-    <button onclick="showTab('decay',this)" class="tab-btn glass px-4 py-2 rounded-lg text-sm whitespace-nowrap">📉 กราฟ</button>
+    <button onclick="showTab('decay',this)" class="tab-btn glass px-4 py-2 rounded-lg text-sm whitespace-nowrap">📉 กราฟการสลายตัว</button><button onclick="showTab('records',this)" class="tab-btn glass px-4 py-2 rounded-lg text-sm whitespace-nowrap">🗃️ ข้อมูล/วงโคจร</button>
     <button onclick="showTab('details',this)" class="tab-btn glass px-4 py-2 rounded-lg text-sm whitespace-nowrap">📊 รายละเอียด</button>
     <button onclick="showTab('learning',this)" class="tab-btn glass px-4 py-2 rounded-lg text-sm whitespace-nowrap">📈 บันทึกผลจริง</button>
     <button onclick="showTab('simulation',this)" class="tab-btn glass px-4 py-2 rounded-lg text-sm whitespace-nowrap">🚀 จำลอง Re-entry</button>
@@ -110,6 +110,30 @@ body{background:linear-gradient(135deg,#0c1445 0%,#1a1a2e 50%,#16213e 100%);min-
     <section class="glass rounded-xl p-4 mt-4">
       <h3 class="font-semibold mb-3">🎯 ช่วงเวลาที่เป็นไปได้ (ประมาณ)</h3>
       <div style="height:180px"><canvas id="probabilityChart"></canvas></div>
+    </section>
+  </div>
+
+  <div id="tab-records" class="tab-content hidden">
+    <section class="glass rounded-xl p-4 space-y-3">
+      <h3 class="font-semibold">🗃️ คลังข้อมูลวงโคจร</h3>
+      <p class="text-xs text-gray-400">ประวัติ TLE/OMM ที่เว็บเก็บสะสมในอุปกรณ์นี้ แยกตาม NORAD ID</p>
+      <div class="grid grid-cols-2 gap-2">
+        <button onclick="exportOrbitData('json')" class="bg-blue-600 rounded-lg py-2 text-sm">ส่งออก JSON</button>
+        <button onclick="exportOrbitData('csv')" class="bg-indigo-600 rounded-lg py-2 text-sm">ส่งออก CSV</button>
+      </div>
+      <div class="grid grid-cols-2 gap-2 text-sm">
+        <div class="bg-black/20 rounded-lg p-3"><div class="text-xs text-gray-400">จำนวน Epoch</div><div id="recordCount" class="font-bold text-lg">-</div></div>
+        <div class="bg-black/20 rounded-lg p-3"><div class="text-xs text-gray-400">ช่วงข้อมูล</div><div id="recordSpan" class="font-bold text-sm">-</div></div>
+        <div class="bg-black/20 rounded-lg p-3"><div class="text-xs text-gray-400">อัตราลดระดับเฉลี่ย</div><div id="meanDecayRate" class="font-bold">-</div></div>
+        <div class="bg-black/20 rounded-lg p-3"><div class="text-xs text-gray-400">อัตราลดระดับล่าสุด</div><div id="latestDecayRate" class="font-bold">-</div></div>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-xs text-left">
+          <thead class="text-blue-200 border-b border-white/20"><tr><th class="py-2 pr-3">Epoch UTC</th><th class="py-2 pr-3">ความสูง km</th><th class="py-2 pr-3">Δh/วัน</th><th class="py-2 pr-3">Inclination</th><th class="py-2 pr-3">Eccentricity</th><th class="py-2">B*</th></tr></thead>
+          <tbody id="orbitRecordsBody"><tr><td colspan="6" class="py-4 text-center text-gray-400">ยังไม่มีข้อมูล</td></tr></tbody>
+        </table>
+      </div>
+      <p class="text-xs text-gray-500">หมายเหตุ: altitude เป็นค่าประมาณจาก mean motion ของ TLE ไม่ใช่การวัดตำแหน่งจริง อัตราระยะสั้นไวต่อความคลาดเคลื่อนและการ maneuver</p>
     </section>
   </div>
 

@@ -95,7 +95,7 @@ async function fetchTLE(id){
   }
   throw new Error('ไม่พบ OMM/TLE ที่ผ่านการตรวจสอบจาก Space-Track สำหรับ NORAD '+id+' หรือยังไม่ได้ตั้งค่า Space-Track credentials บน Backend');
 }
-// ประวัติ "จริง" เท่านั้น: CelesTrak ให้ TLE ล่าสุดชุดเดียว จึงสะสมเก็บในเครื่องทีละครั้งที่เปิดแอป
+// ประวัติวงโคจรสะสมจากข้อมูล GP OMM ที่ดึงผ่าน Space-Track Backend
 async function fetchTLEHistory(id,days,ttl){
   const c=loadCache(id);let cur=null,offline=false;
   if(c&&c.tle&&Date.now()-c.t<ttl)cur=c.tle;
@@ -434,7 +434,7 @@ function render(p,res,weather){
   setText('tleAge',p.tleAge.toFixed(1)+' ชม.');
   setText('ensembleModels',p.models&&p.models.length?p.models.map(m=>m.name).join(', '):(p.method==='table'?'ตารางหยาบ':'-'));
   const real=res.history.length;
-  const src=res.source==='offline'?'📴 ออฟไลน์: แคช + ประวัติในเครื่อง ':'🌐 CelesTrak (ล่าสุด) + ประวัติสะสมในเครื่อง ';
+  const src=res.source==='offline'?'📴 ออฟไลน์: แคช + ประวัติในเครื่อง ':'🌐 Space-Track GP (ล่าสุด) + ประวัติสะสมในเครื่อง ';
   setText('dataSource',src+real+' ชุด'+(real<MIN_REAL_TLE?' (น้อยกว่า '+MIN_REAL_TLE+' → ใช้ค่าประมาณ)':''));
   renderLearning();
   setTimeout(()=>{
@@ -916,21 +916,6 @@ async function refreshAll(force=false){
   await loadOmmCatalog();
   const s=document.getElementById('ommDbStatus');if(s)s.textContent='อัปเดตเสร็จ · '+new Date().toLocaleString('th-TH');
  }finally{ommBusy=false;}
-}
-async function runOmmDiagnostics(){
- const status=document.getElementById('ommDbStatus');
- try{
-  if(status)status.textContent='กำลังตรวจสอบการเชื่อมต่อ CelesTrak…';
-  const result=await ommApi('/api/v1/diagnostics/celestrak?refresh=1');
-  const p=result.primary||{};
-  const phases=result.phases||{},ind=result.independent_probe||{};
-  const phaseLabel=x=>x?.status==='ok'?'ผ่าน':x?.status==='error'?'ไม่ผ่าน':'ไม่ได้ตรวจ';
-  const summary='CelesTrak DNS '+phaseLabel(phases.dns)+' · TCP '+phaseLabel(phases.tcp)+' · TLS '+phaseLabel(phases.tls)+
-   ' · HTTP '+(p.http_status??p.error_kind??'-')+' · GitHub '+phaseLabel(ind.phases?.tls)+'/'+(ind.http?.http_status??ind.http?.error_kind??'-');
-  if(status)status.textContent=summary+' · ตรวจใหม่ไม่ใช้แคช · ไม่มีการบันทึก Snapshot';
- }catch(error){
-  if(status)status.textContent=error.message;
- }
 }
 function addOmmObject(){
  const input=document.getElementById('ommNewId'),id=String(input.value||'').trim();

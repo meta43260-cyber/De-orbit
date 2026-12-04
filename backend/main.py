@@ -686,6 +686,8 @@ def _network_error_kind(exc: Exception) -> str:
         return "dns"
     if isinstance(reason, (TimeoutError, socket.timeout)):
         return "timeout"
+    if isinstance(reason, ValueError):
+        return "validation_error"
     if isinstance(reason, ssl.SSLError):
         return "tls"
     if isinstance(reason, ConnectionRefusedError):

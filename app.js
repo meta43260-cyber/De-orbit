@@ -269,7 +269,7 @@ const LS=new Learning();
 let watchlist=[];try{watchlist=JSON.parse(localStorage.getItem('reentry_watch'))||[];}catch(e){watchlist=[];}
 let summaries={},lastWeather={kp:null};
 let curNorad=localStorage.getItem('lastNorad')||'25544';
-let map=null,orbitGroup=null,decayChart=null,probChart=null,tileFailed=false,lastMapObj=null;
+let map=null,orbitGroup=null,decayChart=null,rateChart=null,probChart=null,tileFailed=false,lastMapObj=null;
 let simMap=null,simLayer=null;
 let refreshing=false,pendingRefresh=false,lastManual=0;
 function saveWatch(){try{localStorage.setItem('reentry_watch',JSON.stringify(watchlist.slice(0,10)));}catch(e){}}
@@ -432,6 +432,11 @@ function render(p,res,weather){
   setText('noradId',curNorad);
   setText('inclination',inc.toFixed(2)+'°');
   setText('currentAlt',p.currentAltitude.toFixed(1)+' กม.');
+  setText('heroAltitude',p.currentAltitude.toFixed(2)+' km');
+  setText('heroInclination',p.inclination.toFixed(3)+'°');
+  setText('heroEpochs',String(res.history.length));
+  const heroRates=decaySeries(res.history).filter(x=>x.rate!==null&&Number.isFinite(x.rate));
+  setText('heroRate',heroRates.length?heroRates[heroRates.length-1].rate.toFixed(4)+' km/day':'รอข้อมูลเพิ่ม');
   setText('bstar',p.bstar?p.bstar.toExponential(2):'-');
   setText('kpIndex',p.kp!=null?p.kp.toFixed(1):'-');
   setText('tleAge',p.tleAge.toFixed(1)+' ชม.');
@@ -442,6 +447,8 @@ function render(p,res,weather){
   renderLearning();
   setTimeout(()=>{
     try{drawDecay(res.history);}catch(e){console.error(e);}
+    try{drawRate(res.history);}catch(e){console.error(e);}
+    try{renderOrbitRecords(res.history,p);}catch(e){console.error(e);}
     try{drawProb(p);}catch(e){console.error(e);}
     try{drawMap(res,p);}catch(e){console.error(e);}
   },100);
@@ -488,6 +495,72 @@ function drawDecay(hist){
     {label:'ระดับตก ~'+REENTRY_ALT+' กม.',data:hist.map(()=>REENTRY_ALT),borderColor:'#ef4444',borderDash:[6,6],pointRadius:0,fill:false}
   ]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:'#fff'}}},scales:{y:{ticks:{color:'#9ca3af'},grid:{color:'rgba(255,255,255,.1)'}},x:{ticks:{color:'#9ca3af',maxRotation:45},grid:{color:'rgba(255,255,255,.1)'}}}}});
 }
+
+function decaySeries(hist){
+  const rows=hist.filter(h=>h&&h.line1&&h.line2&&Number.isFinite(Number(h.epoch))).slice().sort((a,b)=>a.epoch-b.epoch);
+  return rows.map((h,i)=>{
+    const altitude=estAlt(exMM(h.line2)),prev=i?rows[i-1]:null;
+    const prevAlt=prev?estAlt(exMM(prev.line2)):null;
+    const days=prev?(h.epoch-prev.epoch)/DAY:0;
+    return {record:h,altitude,rate:prev&&days>0?(prevAlt-altitude)/days:null};
+  });
+}
+function drawRate(hist){
+  const canvas=document.getElementById('rateChart');if(!canvas)return;
+  const rows=decaySeries(hist),usable=rows.filter(x=>x.rate!==null&&Number.isFinite(x.rate));
+  if(rateChart)rateChart.destroy();
+  rateChart=new Chart(canvas.getContext('2d'),{type:'line',data:{
+    labels:usable.map(x=>new Date(x.record.epoch).toLocaleString('th-TH',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})),
+    datasets:[{label:'การสูญเสียระดับความสูง (km/day)',data:usable.map(x=>x.rate),borderColor:'#fb923c',backgroundColor:'rgba(251,146,60,.12)',tension:.2,fill:true,pointRadius:usable.length<20?3:0}]
+  },options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:'#fff'}},tooltip:{callbacks:{label:c=>c.parsed.y.toFixed(4)+' km/day'}}},
+    scales:{y:{title:{display:true,text:'km/day (+ ลดระดับ, − สูงขึ้น)',color:'#9ca3af'},ticks:{color:'#9ca3af'},grid:{color:'rgba(255,255,255,.1)'}},
+    x:{ticks:{color:'#9ca3af',maxRotation:45},grid:{color:'rgba(255,255,255,.1)'}}}}});
+}
+function renderOrbitRecords(hist){
+  const rows=decaySeries(hist),body=document.getElementById('orbitRecordsBody');if(!body)return;
+  const usable=rows.filter(x=>x.rate!==null&&Number.isFinite(x.rate));
+  setText('recordCount',String(rows.length));
+  if(rows.length>1)setText('recordSpan',((rows[rows.length-1].record.epoch-rows[0].record.epoch)/DAY).toFixed(1)+' วัน');
+  else setText('recordSpan','ข้อมูลยังไม่พอ');
+  if(usable.length){
+    const avg=usable.reduce((s,x)=>s+x.rate,0)/usable.length;
+    setText('meanDecayRate',avg.toFixed(4)+' km/day');
+    setText('latestDecayRate',usable[usable.length-1].rate.toFixed(4)+' km/day');
+  }else{setText('meanDecayRate','-');setText('latestDecayRate','-');}
+  if(!rows.length){body.innerHTML='<tr><td colspan="6" class="py-4 text-center text-gray-400">ยังไม่มีข้อมูล</td></tr>';return;}
+  body.innerHTML=rows.slice().reverse().map(x=>{
+    const h=x.record;
+    return '<tr class="border-b border-white/10"><td class="py-2 pr-3 whitespace-nowrap">'+new Date(h.epoch).toISOString().replace('T',' ').slice(0,19)+' UTC</td>'+
+      '<td class="py-2 pr-3">'+x.altitude.toFixed(2)+'</td><td class="py-2 pr-3">'+(x.rate===null?'-':x.rate.toFixed(4))+'</td>'+
+      '<td class="py-2 pr-3">'+exInc(h.line2).toFixed(3)+'°</td><td class="py-2 pr-3">'+exEcc(h.line2).toFixed(6)+'</td>'+
+      '<td class="py-2">'+exBStar(h.line1).toExponential(3)+'</td></tr>';
+  }).join('');
+}
+function exportOrbitData(format){
+  const ids=Array.from(new Set(watchlist.concat([String(curNorad)])));
+  const payload={schema:'de-orbit-orbital-history-v1',exported_at:new Date().toISOString(),objects:[]};
+  ids.forEach(id=>{
+    const records=loadLocalHist(id);
+    payload.objects.push({norad_id:id,records:records.map(h=>({
+      name:h.name||'',epoch_utc:new Date(h.epoch).toISOString(),line1:h.line1||null,line2:h.line2||null,
+      altitude_km:h.line1&&h.line2?Number(estAlt(exMM(h.line2)).toFixed(5)):null,
+      inclination_deg:h.line2?exInc(h.line2):null,eccentricity:h.line2?exEcc(h.line2):null,
+      bstar:h.line1?exBStar(h.line1):null,source:h.source||'TLE history'
+    }))});
+  });
+  const rows=payload.objects.flatMap(o=>o.records.map(r=>Object.assign({norad_id:o.norad_id},r)));
+  let content,mime,ext;
+  if(format==='csv'){
+    const cols=['norad_id','name','epoch_utc','altitude_km','inclination_deg','eccentricity','bstar','source','line1','line2'];
+    const quote=v=>'"'+String(v===undefined||v===null?'':v).replace(/"/g,'""')+'"';
+    content=[cols.join(','),...rows.map(r=>cols.map(k=>quote(r[k])).join(','))].join('\n');
+    mime='text/csv;charset=utf-8';ext='csv';
+  }else{content=JSON.stringify(payload,null,2);mime='application/json';ext='json';}
+  const blob=new Blob([content],{type:mime}),url=URL.createObjectURL(blob),link=document.createElement('a');
+  link.href=url;link.download='de-orbit-'+curNorad+'-history.'+ext;link.click();URL.revokeObjectURL(url);
+}
+window.exportOrbitData=exportOrbitData;
+
 function drawProb(p){
   const ctx=document.getElementById('probabilityChart').getContext('2d');
   if(probChart){probChart.destroy();probChart=null;}
@@ -735,7 +808,7 @@ function showTab(name,btn){
   btn.classList.add('tab-active');
   if(name==='map')setTimeout(()=>map.invalidateSize(),100);
   if(name==='simulation'&&simMap)setTimeout(()=>simMap.invalidateSize(),150);
-  if(name==='decay'){if(decayChart)decayChart.resize();if(probChart)probChart.resize();}
+  if(name==='decay'){if(decayChart)decayChart.resize();if(rateChart)rateChart.resize();if(probChart)probChart.resize();}
 }
 function clearLearningData(){if(confirm('ล้างสถิติและบันทึกผลทั้งหมด?')){LS.clear();renderLearning();}}
 function toast(msg,ok){const n=document.createElement('div');n.className='fixed top-24 left-1/2 transform -translate-x-1/2 '+(ok?'bg-green-600/90':'bg-red-500/90')+' px-4 py-2 rounded-lg shadow-xl z-50 text-sm max-w-xs text-center';n.textContent=(ok?'✅ ':'⚠️ ')+msg;document.body.appendChild(n);setTimeout(()=>n.remove(),5000);}

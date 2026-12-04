@@ -693,8 +693,6 @@ def get_latest_tle(norad_id: int):
     cached = _TLE_SOURCE_CACHE.get(norad_id)
     if cached and now - cached[0] < _TLE_CACHE_TTL_SECONDS:
         result = dict(cached[1])
-        result["snapshot_saved"] = False
-        result["snapshot_status"] = "cached"
         result["cache"] = {"hit": True, "age_seconds": round(now - cached[0]), "ttl_seconds": _TLE_CACHE_TTL_SECONDS}
         return result
 
@@ -788,6 +786,8 @@ def get_latest_omm(catalog_id: int):
     cached = _OMM_SOURCE_CACHE.get(catalog_id)
     if cached and now - cached[0] < _TLE_CACHE_TTL_SECONDS:
         result = dict(cached[1])
+        result["snapshot_saved"] = False
+        result["snapshot_status"] = "cached"
         result["cache"] = {"hit": True, "age_seconds": round(now - cached[0]), "ttl_seconds": _TLE_CACHE_TTL_SECONDS}
         return result
 

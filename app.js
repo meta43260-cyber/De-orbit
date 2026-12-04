@@ -296,8 +296,9 @@ function selectObject(id){
 document.addEventListener('DOMContentLoaded',()=>{
   const wl=document.createElement('section');
   wl.className='glass rounded-xl p-4';
-  wl.innerHTML='<div class="flex items-center justify-between mb-3"><h3 class="font-semibold">📡 รายการติดตาม</h3><span id="wlCount" class="text-xs text-gray-400">0/10</span></div><div id="watchlist" class="space-y-2"></div>';
+  wl.innerHTML='<div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-3"><div><h3 class="font-semibold text-lg">ฐานข้อมูลวัตถุที่ติดตาม</h3><p class="text-xs text-gray-400 mt-1">เลือกแถวเพื่อเปิดประวัติวงโคจร · เก็บข้อมูลในเบราว์เซอร์นี้</p></div><span id="wlCount" class="text-xs text-blue-300">0/10 รายการ</span></div><input id="watchlistSearch" type="search" placeholder="ค้นหาชื่อวัตถุหรือ NORAD ID..." class="w-full md:max-w-sm bg-slate-900 rounded-lg px-3 py-2 text-sm text-white mb-3"><div id="watchlist"></div>';
   document.getElementById('noradInput').closest('section').after(wl);
+  document.getElementById('watchlistSearch').addEventListener('input',renderWatchlist);
   if(!watchlist.includes(curNorad))watchlist.push(curNorad);
   saveWatch();
   document.getElementById('noradInput').value=curNorad;
@@ -362,40 +363,48 @@ function setText(id,v){const el=document.getElementById(id);if(el)el.textContent
 function horizonNote(text,color){let el=document.getElementById('horizonNote');if(!el){el=document.createElement('p');el.id='horizonNote';document.getElementById('confidenceBadge').closest('section').appendChild(el);}el.textContent=text;el.className='text-xs mt-3 '+color;}
 function noPred(){['utcTime','utcUncertainty','ictTime','ictUncertainty','impactZone'].forEach(id=>setText(id,'-'));const b=document.getElementById('confidenceBadge');b.textContent='N/A';b.className='text-xs px-2 py-1 rounded-full bg-gray-600';}
 function latBand(inc){return inc>90?180-inc:inc;}
+
 function renderWatchlist(){
   const box=document.getElementById('watchlist'),cnt=document.getElementById('wlCount');
   if(!box)return;
-  if(cnt)cnt.textContent=watchlist.length+'/10';
+  if(cnt)cnt.textContent=watchlist.length+'/10 รายการ';
+  const query=(document.getElementById('watchlistSearch')?.value||'').trim().toLowerCase();
   const key=id=>{const s=summaries[id];return(s&&s.pred&&s.pred.status==='ok')?s.pred.horizonDays:1e9;};
   const ids=watchlist.slice().sort((a,b)=>key(a)-key(b));
-  if(!ids.length){box.innerHTML='<p class="text-xs text-gray-400 text-center py-2">ยังไม่มีรายการ - กรอก NORAD แล้วกด 🔍</p>';return;}
-  box.innerHTML=ids.map(id=>{
+  const rows=ids.map(id=>{
     const s=summaries[id],sel=(id===curNorad);
-    let name='...',altTxt='-',whenTxt='...',badge='⏳',conf='';
-    if(s&&s.error){whenTxt='ดึงข้อมูลไม่ได้';badge='❌';}
-    else if(s&&s.pred){
-      const p=s.pred;
-      name=esc(s.res.latest.name||('NORAD '+id));
-      altTxt=p.currentAltitude.toFixed(0)+' กม.';
-      if(p.status==='ok'){
-        const hd=p.horizonDays;
-        if(hd>3650){whenTxt='>10 ปี';badge='⚪';}
-        else if(hd>365){whenTxt=fmtMY(p.time);badge='🟡';}
-        else{whenTxt=fmtD(p.time);badge=hd<=30?'🔥':'🟠';}
-        conf='คุณภาพ '+Math.round(p.quality)+'%';
-      }else if(p.status==='estimate'){whenTxt='ประมาณ (ข้อมูลน้อย)';badge='❔';}
-      else if(p.status==='unsupported'){whenTxt='ไม่รองรับวงโคจรนี้';badge='➖';}
-      else{whenTxt='ควบคุมได้/ไม่สลายตัว';badge='🛰️';}
-    }else{whenTxt='กำลังคำนวณ...';}
-    return '<div class="rounded-lg p-3" style="background:rgba(255,255,255,.06);border:1px solid '+(sel?'#3b82f6':'rgba(255,255,255,.08)')+'" onclick="selectObject(\''+id+'\')">'
-      +'<div class="flex justify-between items-center">'
-      +'<div class="min-w-0"><div class="font-semibold text-sm truncate">'+name+' <span class="text-gray-400 text-xs">#'+id+'</span></div>'
-      +'<div class="text-xs text-gray-400">'+altTxt+' • คาดตก: '+whenTxt+' '+conf+'</div></div>'
-      +'<div class="flex items-center space-x-1 shrink-0"><span>'+badge+'</span>'
-      +'<button class="text-red-400 px-2 py-1" onclick="event.stopPropagation();removeFromWatch(\''+id+'\')">✖</button></div>'
-      +'</div></div>';
-  }).join('');
+    const name=s&&s.res&&s.res.latest?(s.res.latest.name||('NORAD '+id)):'NORAD '+id;
+    const p=s&&s.pred,history=s&&s.res?s.res.history:loadLocalHist(id);
+    const latest=history.length?history[history.length-1]:null;
+    const altitude=p&&Number.isFinite(p.currentAltitude)?p.currentAltitude:(latest&&latest.line2?estAlt(exMM(latest.line2)):null);
+    const inc=p&&Number.isFinite(p.inclination)?p.inclination:(latest&&latest.line2?exInc(latest.line2):null);
+    const rates=history.length?decaySeries(history).filter(x=>x.rate!==null&&Number.isFinite(x.rate)):[];
+    const rate=rates.length?rates[rates.length-1].rate:null;
+    let reentry='รอข้อมูล';
+    if(s&&s.error)reentry='ดึงข้อมูลไม่สำเร็จ';
+    else if(p){
+      if(p.status==='ok')reentry=p.horizonDays>3650?'> 10 ปี':fmtD(p.time,'UTC');
+      else if(p.status==='estimate')reentry='ประมาณการหยาบ';
+      else if(p.status==='maneuver')reentry='พบการเร่งวงโคจร';
+      else if(p.status==='stable')reentry='ไม่พบการสลายตัว';
+      else reentry='ไม่รองรับโมเดล';
+    }
+    const epoch=latest?new Date(latest.epoch).toISOString().replace('T',' ').slice(0,16)+' UTC':'-';
+    return {id,name,sel,altitude,inc,rate,epochs:history.length,reentry,epoch};
+  }).filter(r=>(r.name+' '+r.id).toLowerCase().includes(query));
+  if(!rows.length){
+    box.innerHTML='<p class="text-sm text-gray-400 text-center py-8">'+(query?'ไม่พบรายการที่ตรงกับคำค้น':'ยังไม่มีวัตถุในฐานข้อมูล')+'</p>';
+    return;
+  }
+  box.innerHTML='<table><thead><tr><th>NORAD ID</th><th>ชื่อวัตถุ</th><th>ความสูง (km)</th><th>Inclination</th><th>Decay rate (km/day)</th><th>Epochs</th><th>Epoch ล่าสุด (UTC)</th><th>ประมาณ Re-entry</th><th>จัดการ</th></tr></thead><tbody>'+
+    rows.map(r=>'<tr class="'+(r.sel?'selected':'')+'" onclick="selectObject(\''+esc(r.id)+'\')">'+
+      '<td class="font-mono text-blue-300">'+esc(r.id)+'</td><td class="font-medium">'+esc(r.name)+'</td>'+
+      '<td>'+(r.altitude==null?'-':r.altitude.toFixed(2))+'</td><td>'+(r.inc==null?'-':r.inc.toFixed(3)+'°')+'</td>'+
+      '<td>'+(r.rate==null?'-':r.rate.toFixed(4))+'</td><td>'+r.epochs+'</td><td class="font-mono">'+r.epoch+'</td>'+
+      '<td>'+esc(r.reentry)+'</td><td><button class="db-remove" onclick="event.stopPropagation();removeFromWatch(\''+esc(r.id)+'\')">ลบ</button></td></tr>').join('')+
+    '</tbody></table>';
 }
+
 function render(p,res,weather){
   const hd=p.horizonDays;
   let note='',nc='text-yellow-300',tU='-',tI='-',uU='-',uI='-',badge='N/A',bcls='bg-gray-600';

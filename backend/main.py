@@ -673,21 +673,21 @@ def get_latest_tle(norad_id: int):
         result["cache"] = {"hit": True, "age_seconds": round(now - cached[0]), "ttl_seconds": _TLE_CACHE_TTL_SECONDS}
         return result
 
-    item = _fetch_spacetrack_omm(norad_id)
-    tle = item.get("tle_export")
+    omm_result = get_latest_omm(norad_id)
+    tle = omm_result.get("tle_export")
     if not tle:
         raise HTTPException(status_code=503, detail="Space-Track OMM ไม่มีข้อมูลเพียงพอสำหรับส่งออก TLE")
-    age_hours = (datetime.now(timezone.utc) - datetime.fromisoformat(item["epoch_utc"])).total_seconds() / 3600.0
+    age_hours = (datetime.now(timezone.utc) - datetime.fromisoformat(omm_result["epoch_utc"])).total_seconds() / 3600.0
     result = {
         "norad_id": norad_id,
-        "name": item["name"],
+        "name": omm_result["name"],
         "line1": tle["line1"],
         "line2": tle["line2"],
-        "epoch_utc": item["epoch_utc"],
-        "source": item["source"],
-        "source_url": item["source_url"],
+        "epoch_utc": omm_result["epoch_utc"],
+        "source": omm_result["source"],
+        "source_url": omm_result["source_url"],
         "fetched_at_utc": datetime.now(timezone.utc).isoformat(),
-        "selected_source": item["source"],
+        "selected_source": omm_result["source"],
         "selection_method": "validated_spacetrack_gp_omm",
         "epoch_age_hours": round(age_hours, 2),
         "freshness": "stale_over_72h" if age_hours > 72 else "stale_over_24h" if age_hours > 24 else "under_24h",

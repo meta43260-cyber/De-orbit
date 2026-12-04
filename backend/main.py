@@ -778,7 +778,9 @@ def get_latest_omm(catalog_id: int):
             if captured_at.tzinfo is None:
                 captured_at = captured_at.replace(tzinfo=timezone.utc)
             age_seconds = (datetime.now(timezone.utc) - captured_at.astimezone(timezone.utc)).total_seconds()
-            if 0 <= age_seconds < _TLE_CACHE_TTL_SECONDS and isinstance(saved.get("raw_response"), dict):
+            if (0 <= age_seconds < _TLE_CACHE_TTL_SECONDS
+                    and isinstance(saved.get("raw_response"), dict)
+                    and saved["raw_response"].get("source") == "Space-Track GP OMM (JSON)"):
                 result = dict(saved["raw_response"])
                 result["cache"] = {
                     "hit": True,

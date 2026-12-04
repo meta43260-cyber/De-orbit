@@ -85,18 +85,41 @@ def _supabase_request(method: str, path: str, payload=None, prefer: str = "retur
         raise HTTPException(status_code=503, detail="เชื่อมต่อ Supabase DE-ORBIT ไม่สำเร็จ: " + str(exc)[:240]) from exc
 
 
-def _persist_omm_snapshot(result: dict):
+_OMM_SNAPSHOT_LOCK = threading.RLock()
+
+
+def _persist_omm_snapshot(result: dict) -> bool:
+    """Update catalog last-seen time, but append a snapshot only when OMM data changed."""
     captured = datetime.now(timezone.utc).isoformat()
     catalog = {"norad_id": result["catalog_id"], "object_name": result["name"],
                "last_seen_at": captured}
     _supabase_request("POST", "satellite_catalog?on_conflict=norad_id", catalog,
                       "resolution=merge-duplicates,return=minimal")
-    snapshot = {"norad_id": result["catalog_id"], "object_name": result["name"],
-                "epoch_utc": result["epoch_utc"], "captured_at_utc": captured,
-                "source": result.get("source", "Unknown"),
-                "source_url": result.get("source_url", ""),
-                "omm_fields": result["omm_fields"], "raw_response": result}
-    _supabase_request("POST", "omm_snapshots", snapshot, "return=minimal")
+
+    # Serialize compare-and-insert so concurrent refreshes do not append duplicates.
+    with _OMM_SNAPSHOT_LOCK:
+        latest_raw, _ = _supabase_request(
+            "GET",
+            f"omm_snapshots?select=object_name,omm_fields&norad_id=eq.{result['catalog_id']}"
+            "&order=captured_at_utc.desc&limit=1",
+        )
+        latest_rows = json.loads(latest_raw or "[]")
+        if latest_rows:
+            latest = latest_rows[0]
+            old_fields = latest.get("omm_fields") or {}
+            new_fields = result.get("omm_fields") or {}
+            old_signature = json.dumps(old_fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            new_signature = json.dumps(new_fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            if old_signature == new_signature and latest.get("object_name") == result.get("name"):
+                return False
+
+        snapshot = {"norad_id": result["catalog_id"], "object_name": result["name"],
+                    "epoch_utc": result["epoch_utc"], "captured_at_utc": captured,
+                    "source": result.get("source", "Unknown"),
+                    "source_url": result.get("source_url", ""),
+                    "omm_fields": result["omm_fields"], "raw_response": result}
+        _supabase_request("POST", "omm_snapshots", snapshot, "return=minimal")
+        return True
 
 
 class AtmosphereRequest(BaseModel):
@@ -763,6 +786,8 @@ def get_latest_omm(catalog_id: int):
     cached = _OMM_SOURCE_CACHE.get(catalog_id)
     if cached and now - cached[0] < _TLE_CACHE_TTL_SECONDS:
         result = dict(cached[1])
+        result["snapshot_saved"] = False
+        result["snapshot_status"] = "cached"
         result["cache"] = {"hit": True, "age_seconds": round(now - cached[0]), "ttl_seconds": _TLE_CACHE_TTL_SECONDS}
         return result
 
@@ -784,6 +809,8 @@ def get_latest_omm(catalog_id: int):
                     and isinstance(saved.get("raw_response"), dict)
                     and saved["raw_response"].get("source") == "Space-Track GP OMM (JSON)"):
                 result = dict(saved["raw_response"])
+                result["snapshot_saved"] = False
+                result["snapshot_status"] = "cached"
                 result["cache"] = {
                     "hit": True,
                     "age_seconds": round(age_seconds),
@@ -822,7 +849,9 @@ def get_latest_omm(catalog_id: int):
         "fetched_at_utc": datetime.now(timezone.utc).isoformat(),
         "cache": {"hit": False, "ttl_seconds": _TLE_CACHE_TTL_SECONDS},
     }
-    _persist_omm_snapshot(result)
+    snapshot_saved = _persist_omm_snapshot(result)
+    result["snapshot_saved"] = snapshot_saved
+    result["snapshot_status"] = "saved" if snapshot_saved else "unchanged"
     _OMM_SOURCE_CACHE[catalog_id] = (now, result)
     return result
 

@@ -826,3 +826,145 @@ function clearLearningData(){if(confirm('ล้างสถิติและบ
 function toast(msg,ok){const n=document.createElement('div');n.className='fixed top-24 left-1/2 transform -translate-x-1/2 '+(ok?'bg-green-600/90':'bg-red-500/90')+' px-4 py-2 rounded-lg shadow-xl z-50 text-sm max-w-xs text-center';n.textContent=(ok?'✅ ':'⚠️ ')+msg;document.body.appendChild(n);setTimeout(()=>n.remove(),5000);}
 window.selectObject=selectObject;
 window.removeFromWatch=removeFromWatch;
+
+// ===== DE-ORBIT OMM DATABASE MODE =====
+const OMM_PAGE_SIZE=100;
+let ommObjects=[],selectedOmmId='',ommBusy=false,ommHistoryCache={};
+function ommEscape(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+function ommValue(f,...keys){for(const k of keys){const u=k.toUpperCase(),l=k.toLowerCase();if(f&&f[k]!=null&&f[k]!=='')return f[k];if(f&&f[u]!=null&&f[u]!=='')return f[u];if(f&&f[l]!=null&&f[l]!=='')return f[l];}return null;}
+function ommNum(f,...keys){const v=ommValue(f,...keys);if(v===null)return null;const n=Number(v);return Number.isFinite(n)?n:null;}
+function ommFmt(v,d=6){return v==null?'-':typeof v==='number'?v.toFixed(d):String(v);}
+function ommApiBase(){return(document.getElementById('ommApiBase')?.value||localStorage.getItem('reentryApiBase')||'').trim().replace(/\/+$/,'');}
+async function ommApi(path,options={}){
+ const base=ommApiBase();if(!base)throw new Error('กรุณากรอก Backend API URL ก่อน');
+ localStorage.setItem('reentryApiBase',base);
+ const response=await fetch(base+path,{...options,headers:{Accept:'application/json',...(options.headers||{})}});
+ const data=await response.json().catch(()=>({}));
+ if(!response.ok){const d=data.detail;throw new Error((d&&typeof d==='object'?d.message: d)||('Backend HTTP '+response.status));}
+ return data;
+}
+function ommInitDatabase(){
+ const main=document.querySelector('main');if(!main)return;
+ main.innerHTML=[
+ '<section class="omm-panel"><div class="omm-heading"><div><h2>OMM CATALOG DATABASE</h2><p>ฐานข้อมูลวัตถุวงโคจรและประวัติชุดข้อมูล OMM บน Cloud</p></div><span id="ommDbStatus">กำลังเชื่อมต่อ…</span></div>',
+ '<div class="omm-controls"><label>Backend API URL<input id="ommApiBase" type="url" placeholder="https://your-backend.onrender.com"></label><label>NORAD Catalog ID<input id="ommNewId" type="number" min="1" max="999999" step="1" placeholder="เช่น 101526"></label><button onclick="addOmmObject()">เพิ่มวัตถุ</button><button onclick="refreshAll(true)">อัปเดตทั้งหมด</button></div>',
+ '<p class="omm-note">Backend จะดึง OMM และบันทึก Snapshot ลง Supabase ทุกครั้งที่ดึงข้อมูลใหม่ · รองรับ Catalog ID 1–999999</p></section>',
+ '<section class="omm-panel"><div class="omm-heading"><div><h3>CATALOG WATCHLIST</h3><p>รายการวัตถุที่บันทึกในฐานข้อมูลกลาง</p></div><span id="ommObjectCount">0 objects</span></div><div class="omm-table-wrap"><table class="omm-table"><thead><tr><th>NORAD ID</th><th>Object</th><th>Snapshots</th><th>Latest Epoch (UTC)</th><th>Last captured (UTC)</th><th>Source</th><th></th></tr></thead><tbody id="ommObjectRows"></tbody></table></div></section>',
+ '<section class="omm-panel"><div class="omm-heading"><div><h3 id="ommSelectedTitle">OBJECT HISTORY</h3><p id="ommSelectedSub">เลือกวัตถุจากตารางด้านบนเพื่อดูประวัติ</p></div><div class="omm-actions"><button onclick="refreshOmmObject(selectedOmmId,true)">ดึง OMM ล่าสุด</button><button onclick="exportOmmHistory()">ส่งออก JSON ทั้งหมด</button></div></div>',
+ '<div class="omm-stats"><div><small>Snapshots</small><strong id="ommStatCount">-</strong></div><div><small>Latest Mean Motion</small><strong id="ommStatMotion">-</strong></div><div><small>Latest Inclination</small><strong id="ommStatInc">-</strong></div><div><small>Latest Eccentricity</small><strong id="ommStatEcc">-</strong></div></div>',
+ '<div class="omm-table-wrap"><table class="omm-table"><thead><tr><th>Captured UTC</th><th>Epoch UTC</th><th>Mean Motion</th><th>Eccentricity</th><th>Inclination</th><th>RAAN</th><th>Arg. Pericenter</th><th>Mean Anomaly</th><th>B*</th><th>Source</th><th></th></tr></thead><tbody id="ommHistoryRows"></tbody></table></div>',
+ '<div class="omm-actions" style="margin-top:12px"><button id="ommOlderBtn" onclick="loadOlderOmmHistory()">โหลดประวัติเก่ากว่า</button><span id="ommPageInfo" class="omm-note"></span></div>',
+ '<details class="omm-raw"><summary>ดูข้อมูล OMM ดิบของ Snapshot ที่เลือก</summary><pre id="ommRawJson">ยังไม่ได้เลือก Snapshot</pre></details></section>',
+ '<p class="omm-footnote">ไม่คำนวณหรือคาดการณ์ Re-entry · ประวัติ OMM จัดเก็บบน Supabase ของ DE-ORBIT แยกจาก Rocket Planner และอ่านย้อนหลังได้แบบแบ่งหน้า ไม่มีการตัดประวัติที่ 200 รายการ</p>'
+ ].join('');
+ document.getElementById('ommApiBase').value=localStorage.getItem('reentryApiBase')||'';
+ setText('status','OMM database');
+ loadOmmCatalog();
+}
+async function loadOmmCatalog(){
+ const status=document.getElementById('ommDbStatus');
+ try{
+  if(status)status.textContent='กำลังโหลด Catalog จาก Cloud…';
+  const data=await ommApi('/api/v1/omm-catalog');
+  ommObjects=(data.items||[]).map(x=>String(x.norad_id));
+  if(!selectedOmmId||!ommObjects.includes(selectedOmmId))selectedOmmId=ommObjects[0]||'';
+  const summaries=await Promise.all(ommObjects.map(async id=>{
+   try{const h=await ommApi('/api/v1/omm/'+id+'/history?limit=1&offset=0');return{id,total:h.total||0,latest:h.items?.[0]||null};}
+   catch(e){return{id,total:0,latest:null};}
+  }));
+  ommHistoryCache={};
+  summaries.forEach(x=>{ommHistoryCache[x.id]={items:x.latest?[x.latest]:[],total:x.total,offset:x.latest?1:0,has_more:x.total>1};});
+  renderOmmDatabase();
+  if(selectedOmmId)await loadOmmHistory(selectedOmmId,false);
+  if(status)status.textContent='เชื่อมต่อฐานข้อมูลแล้ว · '+ommObjects.length+' วัตถุ';
+ }catch(e){if(status)status.textContent=e.message;renderOmmDatabase();}
+}
+function renderOmmDatabase(){
+ const body=document.getElementById('ommObjectRows');if(!body)return;
+ setText('ommObjectCount',ommObjects.length+' objects');
+ if(!ommObjects.length){body.innerHTML='<tr><td colspan="7" class="omm-empty">ยังไม่มีวัตถุในฐานข้อมูล เพิ่ม NORAD ID เพื่อเริ่มเก็บข้อมูล</td></tr>';renderOmmHistory();return;}
+ body.innerHTML=ommObjects.map(id=>{
+  const cache=ommHistoryCache[id]||{},s=cache.items?.[0];
+  return '<tr class="'+(id===selectedOmmId?'omm-selected':'')+'" onclick="selectOmmObject('+id+')"><td class="omm-mono">'+id+'</td><td>'+ommEscape(s?.object_name||('NORAD '+id))+'</td><td>'+String(cache.total??'…')+'</td><td>'+ommEscape(s?.epoch_utc||'-')+'</td><td>'+ommEscape(s?.captured_at_utc||'-')+'</td><td>'+ommEscape(s?.source||'-')+'</td><td><button class="omm-delete" onclick="event.stopPropagation();removeOmmObject('+id+')">ลบ</button></td></tr>';
+ }).join('');
+ renderOmmHistory();
+}
+async function selectOmmObject(id){id=String(id);if(!ommObjects.includes(id))return;selectedOmmId=id;renderOmmDatabase();await loadOmmHistory(id,false);}
+async function removeOmmObject(id){
+ id=String(id);if(!confirm('ลบ NORAD '+id+' และประวัติ OMM ทั้งหมดจากฐานข้อมูล DE-ORBIT หรือไม่?'))return;
+ try{await ommApi('/api/v1/omm/catalog/'+id,{method:'DELETE'});ommObjects=ommObjects.filter(x=>x!==id);delete ommHistoryCache[id];if(selectedOmmId===id)selectedOmmId=ommObjects[0]||'';renderOmmDatabase();if(selectedOmmId)await loadOmmHistory(selectedOmmId,false);setText('ommDbStatus','ลบ NORAD '+id+' และประวัติแล้ว');}
+ catch(e){setText('ommDbStatus',e.message);}
+}
+async function loadOmmHistory(id,append=false){
+ if(!id)return;
+ const current=ommHistoryCache[id]||{items:[],total:0,offset:0,has_more:false};
+ const offset=append?current.offset:0;
+ try{
+  const data=await ommApi('/api/v1/omm/'+id+'/history?limit='+OMM_PAGE_SIZE+'&offset='+offset);
+  const items=append?current.items.concat(data.items||[]):(data.items||[]);
+  ommHistoryCache[id]={items,total:data.total||0,offset:offset+(data.items||[]).length,has_more:!!data.has_more};
+  renderOmmDatabase();
+ }catch(e){setText('ommDbStatus',e.message);}
+}
+async function loadOlderOmmHistory(){if(selectedOmmId)await loadOmmHistory(selectedOmmId,true);}
+function renderOmmHistory(){
+ const body=document.getElementById('ommHistoryRows');if(!body)return;
+ const cache=ommHistoryCache[selectedOmmId]||{items:[],total:0,offset:0,has_more:false};
+ const h=cache.items||[],s=h[0],f=s?.omm_fields||{};
+ setText('ommSelectedTitle',selectedOmmId?'NORAD '+selectedOmmId+' · OMM HISTORY':'OBJECT HISTORY');
+ setText('ommSelectedSub',s?.object_name||'เลือกวัตถุจากตารางด้านบนเพื่อดูประวัติ');
+ setText('ommStatCount',String(cache.total||0));setText('ommStatMotion',ommFmt(ommNum(f,'MEAN_MOTION'),8));
+ setText('ommStatInc',ommFmt(ommNum(f,'INCLINATION'),6)+'°');setText('ommStatEcc',ommFmt(ommNum(f,'ECCENTRICITY'),9));
+ if(!h.length){body.innerHTML='<tr><td colspan="11" class="omm-empty">ยังไม่มีประวัติ OMM ของวัตถุนี้</td></tr>';setText('ommRawJson','ยังไม่ได้เลือก Snapshot');}
+ else{
+  body.innerHTML=h.map(x=>{const q=x.omm_fields||{};return '<tr><td>'+ommEscape(x.captured_at_utc)+'</td><td>'+ommEscape(x.epoch_utc)+'</td><td>'+ommFmt(ommNum(q,'MEAN_MOTION'),8)+'</td><td>'+ommFmt(ommNum(q,'ECCENTRICITY'),9)+'</td><td>'+ommFmt(ommNum(q,'INCLINATION'),6)+'</td><td>'+ommFmt(ommNum(q,'RA_OF_ASC_NODE','RAAN'),6)+'</td><td>'+ommFmt(ommNum(q,'ARG_OF_PERICENTER','ARG_OF_PERICENTRE'),6)+'</td><td>'+ommFmt(ommNum(q,'MEAN_ANOMALY'),6)+'</td><td>'+ommFmt(ommNum(q,'BSTAR'),8)+'</td><td>'+ommEscape(x.source)+'</td><td><button class="omm-view" onclick="showOmmSnapshot('+x.id+')">ดู JSON</button></td></tr>';}).join('');
+  showOmmSnapshot(h[0].id);
+ }
+ const older=document.getElementById('ommOlderBtn');if(older)older.disabled=!cache.has_more;
+ setText('ommPageInfo',cache.offset+' / '+cache.total+' รายการที่โหลด/ทั้งหมด');
+}
+function showOmmSnapshot(snapshotId){
+ const all=ommHistoryCache[selectedOmmId]?.items||[],s=all.find(x=>String(x.id)===String(snapshotId));
+ setText('ommRawJson',s?JSON.stringify(s.raw_response,null,2):'ไม่พบ Snapshot ในหน้าที่โหลด');
+}
+async function refreshOmmObject(id,force=false,deferCatalog=false){
+ if(!id)return;
+ const status=document.getElementById('ommDbStatus');
+ try{
+  if(status)status.textContent='กำลังดึง OMM ของ NORAD '+id+'…';
+  await ommApi('/api/v1/omm/'+encodeURIComponent(id),{method:'GET'});
+  if(deferCatalog){await loadOmmHistory(id,false);}else{await loadOmmCatalog();}
+  if(status)status.textContent='บันทึก Snapshot ของ NORAD '+id+' ลง Cloud แล้ว';
+ }catch(e){if(status)status.textContent=e.message;}
+}
+async function refreshAll(force=false){
+ if(ommBusy)return;ommBusy=true;
+ try{
+  const ids=ommObjects.slice();
+  for(const id of ids)await refreshOmmObject(id,true,true);
+  await loadOmmCatalog();
+  const s=document.getElementById('ommDbStatus');if(s)s.textContent='อัปเดตเสร็จ · '+new Date().toLocaleString('th-TH');
+ }finally{ommBusy=false;}
+}
+function addOmmObject(){
+ const input=document.getElementById('ommNewId'),id=String(input.value||'').trim();
+ if(!/^\d{1,6}$/.test(id)||Number(id)<1||Number(id)>999999){alert('NORAD ID ต้องเป็นตัวเลข 1–999999');return;}
+ selectedOmmId=id;input.value='';refreshOmmObject(id,true);
+}
+async function exportOmmHistory(){
+ try{
+  const objects=[];
+  for(const id of ommObjects){
+   let offset=0,items=[],hasMore=true;
+   while(hasMore){const page=await ommApi('/api/v1/omm/'+id+'/history?limit=500&offset='+offset);items=items.concat(page.items||[]);offset+=page.items?.length||0;hasMore=!!page.has_more;if(!page.items?.length)break;}
+   objects.push({norad_id:Number(id),snapshots:items});
+  }
+  const payload={schema:'de-orbit-omm-history-v2',exported_at_utc:new Date().toISOString(),objects};
+  const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');
+  a.href=url;a.download='de-orbit-omm-database.json';a.click();URL.revokeObjectURL(url);
+ }catch(e){setText('ommDbStatus','ส่งออกไม่สำเร็จ: '+e.message);}
+}
+window.addOmmObject=addOmmObject;window.selectOmmObject=selectOmmObject;window.removeOmmObject=removeOmmObject;
+window.refreshOmmObject=refreshOmmObject;window.showOmmSnapshot=showOmmSnapshot;window.exportOmmHistory=exportOmmHistory;
+window.refreshAll=refreshAll;window.loadOlderOmmHistory=loadOlderOmmHistory;
+document.addEventListener('DOMContentLoaded',()=>{ommInitDatabase();setInterval(()=>refreshAll(true),30*60000);});

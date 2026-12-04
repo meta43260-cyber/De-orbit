@@ -87,3 +87,25 @@ Use real TLE lines, not the placeholders above. The API validates line checksums
 - Add scenario presets and object-property sources.
 - Add uncertainty propagation for TLE, mass, area and drag coefficient.
 - Add a separate thermal/ablation/fragmentation model only after validating this baseline against reference cases.
+
+
+## DE-ORBIT OMM cloud history database
+
+The OMM catalog mode stores snapshots in a dedicated Supabase project. It does not use or share the Rocket Planner Supabase project.
+
+1. Create a **new Supabase project exclusively for DE-ORBIT**.
+2. In that project's SQL Editor, run the repository file `supabase/de-orbit-schema.sql` once.
+3. In the Render service for this repository, add these environment variables:
+   - `SUPABASE_URL`: Project URL from the new DE-ORBIT Supabase project.
+   - `SUPABASE_SERVICE_ROLE_KEY`: The service-role key from that same project. Keep it in Render only; never place it in frontend code, GitHub, or chat.
+4. Redeploy the Render backend. The OMM endpoints will then save each successful retrieval as a separate immutable row in `omm_snapshots`.
+5. The frontend reads the catalog and history through the backend. History is paginated (100 rows per page in the UI; API supports up to 500 per request) and JSON export walks every page. There is no 200-snapshot retention cap.
+
+### OMM database endpoints
+
+- `GET /api/v1/omm-catalog` — list catalog objects.
+- `GET /api/v1/omm/{catalog_id}` — retrieve and persist the latest valid OMM.
+- `GET /api/v1/omm/{catalog_id}/history?limit=100&offset=0` — retrieve a history page and exact total count.
+- `DELETE /api/v1/omm/catalog/{catalog_id}` — delete an object and its snapshots.
+
+The database is private by default: Row Level Security is enabled and no public policies are created. Only the backend service-role key accesses the tables.

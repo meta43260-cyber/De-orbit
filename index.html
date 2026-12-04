@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="theme-color" content="#0c1445">
-<title>DE-ORBIT | Orbital Decay Monitor</title>
+<title>DE-ORBIT | OMM Catalog Database</title>
 <script src="https://cdn.tailwindcss.com/3.4.17"></script>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -43,6 +43,31 @@ main{max-width:88rem!important;margin:0 auto}
 input,select{border:1px solid #334155!important}
 @media(min-width:768px){main{padding:28px!important}#tab-records .glass{padding:24px}#tab-decay{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}#tab-decay section{margin:0}#tab-decay section:last-child{grid-column:1/-1}}
 
+
+.omm-panel{background:#111c2e;border:1px solid #26364d;border-radius:12px;padding:18px;margin-bottom:16px}
+.omm-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px}
+.omm-heading h2,.omm-heading h3{font-size:16px;font-weight:700;letter-spacing:.06em;color:#dbeafe}
+.omm-heading p,.omm-note,.omm-footnote{font-size:12px;color:#94a3b8;margin-top:4px}
+#ommDbStatus,#ommObjectCount{font-size:12px;color:#93c5fd}
+.omm-controls{display:grid;grid-template-columns:minmax(220px,2fr) minmax(150px,1fr) auto auto;gap:10px;align-items:end}
+.omm-controls label{font-size:12px;color:#bfdbfe;display:flex;flex-direction:column;gap:6px}
+.omm-controls input{background:#0b1423;color:#e5edf8;border:1px solid #334155;border-radius:7px;padding:10px;min-width:0}
+.omm-controls button,.omm-actions button{background:#1d4ed8;color:white;border-radius:7px;padding:10px 13px;font-size:12px;white-space:nowrap}
+.omm-note code{color:#bfdbfe}.omm-table-wrap{overflow:auto}
+.omm-table{border-collapse:collapse;width:100%;min-width:950px;font-size:11px}
+.omm-table th{background:#17263b;color:#9fb5d1;text-align:left;white-space:nowrap;font-weight:600}
+.omm-table th,.omm-table td{padding:9px 10px;border-bottom:1px solid #26364d;white-space:nowrap}
+.omm-table tbody tr{cursor:pointer}.omm-table tbody tr:hover{background:#1b2c43}.omm-table tbody tr.omm-selected{background:#19365b}
+.omm-mono{font-family:monospace;color:#93c5fd}.omm-delete{color:#fca5a5;background:#3b202c;border:1px solid #633545;border-radius:5px;padding:3px 8px}
+.omm-view{color:#bfdbfe;background:#1e3a5f;border-radius:5px;padding:3px 8px}.omm-empty{text-align:center;color:#94a3b8;padding:22px!important}
+.omm-actions{display:flex;gap:8px;flex-wrap:wrap}.omm-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.omm-stats>div{background:#0b1423;border:1px solid #26364d;border-radius:8px;padding:10px;min-width:0}
+.omm-stats small{display:block;color:#94a3b8;font-size:10px}.omm-stats strong{display:block;color:#e2e8f0;font-size:13px;margin-top:4px;overflow-wrap:anywhere}
+.omm-raw{margin-top:14px;background:#0b1423;border:1px solid #26364d;border-radius:8px;padding:10px}.omm-raw summary{cursor:pointer;color:#bfdbfe;font-size:12px}
+.omm-raw pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:440px;overflow:auto;font-size:11px;color:#cbd5e1;margin-top:10px}
+.omm-footnote{line-height:1.7;margin:8px 2px 22px}
+@media(max-width:760px){.omm-controls{grid-template-columns:1fr 1fr}.omm-controls label:first-child{grid-column:1/-1}.omm-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.omm-heading{align-items:flex-start;flex-direction:column}.omm-actions{width:100%}}
+
 </style>
 </head>
 <body class="text-white">
@@ -53,7 +78,7 @@ input,select{border:1px solid #334155!important}
       <div class="w-12 h-12 bg-blue-500 rounded-full flex items-center justify-center pulse text-2xl">🛰️</div>
       <div>
         <h1 class="text-xl font-bold neon">DE-ORBIT</h1>
-        <p class="text-xs text-blue-200">Orbital Decay Monitor | <span id="status" class="text-yellow-400">กำลังโหลด...</span></p>
+        <p class="text-xs text-blue-200">OMM Catalog Database | <span id="status" class="text-yellow-400">กำลังโหลด...</span></p>
       </div>
     </div>
     <button onclick="refreshAll(true)" aria-label="อัปเดตข้อมูล" class="glass px-3 py-2 rounded-lg text-sm">🔄</button>

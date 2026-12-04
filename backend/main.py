@@ -53,6 +53,10 @@ app.add_middleware(
 # DE-ORBIT cloud history storage. Credentials stay on the backend (Render env vars).
 def _supabase_config():
     base = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+    # Accept either the Supabase project URL or a URL that already ends in /rest/v1.
+    # The REST prefix is added by _supabase_request, so avoid duplicating it.
+    if base.lower().endswith("/rest/v1"):
+        base = base[:-len("/rest/v1")].rstrip("/")
     key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not base or not key:
         raise HTTPException(status_code=503, detail="ยังไม่ได้ตั้งค่า Supabase สำหรับ DE-ORBIT บน Backend")
@@ -819,7 +823,7 @@ def get_omm_history(catalog_id: int, limit: int = 100, offset: int = 0):
 def delete_omm_catalog_item(catalog_id: int):
     if not 1 <= catalog_id <= 999999:
         raise HTTPException(status_code=422, detail="Catalog ID ต้องอยู่ในช่วง 1–999999")
-    _supabase_request("DELETE", f"satellite_catalog? norad_id=eq.{catalog_id}".replace("? ", "?"))
+    _supabase_request("DELETE", f"satellite_catalog?norad_id=eq.{catalog_id}")
     return {"deleted": True, "norad_id": catalog_id}
 
 @app.post("/api/v1/atmosphere")

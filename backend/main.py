@@ -697,12 +697,102 @@ def _network_error_kind(exc: Exception) -> str:
     return "network_error"
 
 
+def _probe_transport(host: str) -> dict:
+    """Check DNS, TCP/443 and TLS independently; return only non-sensitive diagnostics."""
+    result = {
+        "host": host,
+        "dns": {"status": "error", "latency_ms": None},
+        "tcp": {"status": "not_run", "latency_ms": None},
+        "tls": {"status": "not_run", "latency_ms": None},
+    }
+    started = time.monotonic()
+    try:
+        addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        result["dns"] = {
+            "status": "ok",
+            "latency_ms": round((time.monotonic() - started) * 1000),
+            "address_count": len(addresses),
+            "addresses": list(dict.fromkeys(item[4][0] for item in addresses))[:8],
+        }
+    except Exception as exc:
+        result["dns"].update({"error_kind": _network_error_kind(exc), "error": str(exc)[:200],
+                              "latency_ms": round((time.monotonic() - started) * 1000)})
+        return result
+
+    family, socktype, proto, _, sockaddr = addresses[0]
+    raw_sock = None
+    try:
+        started = time.monotonic()
+        raw_sock = socket.socket(family, socktype, proto)
+        raw_sock.settimeout(5)
+        raw_sock.connect(sockaddr)
+        result["tcp"] = {"status": "ok", "latency_ms": round((time.monotonic() - started) * 1000)}
+    except Exception as exc:
+        result["tcp"] = {"status": "error", "error_kind": _network_error_kind(exc),
+                         "error": str(exc)[:200],
+                         "latency_ms": round((time.monotonic() - started) * 1000)}
+        if raw_sock:
+            raw_sock.close()
+        return result
+
+    tls_sock = None
+    try:
+        started = time.monotonic()
+        raw_sock.settimeout(5)
+        tls_sock = ssl.create_default_context().wrap_socket(raw_sock, server_hostname=host)
+        result["tls"] = {
+            "status": "ok",
+            "latency_ms": round((time.monotonic() - started) * 1000),
+            "protocol": tls_sock.version(),
+        }
+    except Exception as exc:
+        result["tls"] = {"status": "error", "error_kind": _network_error_kind(exc),
+                         "error": str(exc)[:200],
+                         "latency_ms": round((time.monotonic() - started) * 1000)}
+    finally:
+        if tls_sock:
+            tls_sock.close()
+        elif raw_sock:
+            raw_sock.close()
+    return result
+
+
+def _probe_http(url: str, headers: dict, max_bytes: int = 4096) -> dict:
+    started = time.monotonic()
+    result = {"status": "error", "http_status": None, "latency_ms": None}
+    try:
+        request = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(request, timeout=8) as response:
+            body = response.read(max_bytes)
+            result.update({
+                "status": "ok" if 200 <= response.status < 300 else "http_error",
+                "http_status": response.status,
+                "content_type": response.headers.get("Content-Type"),
+                "bytes_read": len(body),
+                "latency_ms": round((time.monotonic() - started) * 1000),
+            })
+            return result, body
+    except urllib.error.HTTPError as exc:
+        result.update({"status": "http_error", "http_status": exc.code,
+                       "latency_ms": round((time.monotonic() - started) * 1000),
+                       "error": f"HTTP {exc.code}"})
+        try:
+            result["response_excerpt"] = exc.read(300).decode("utf-8", errors="replace")
+        except Exception:
+            pass
+    except Exception as exc:
+        result.update({"error_kind": _network_error_kind(exc), "error": str(exc)[:240],
+                       "latency_ms": round((time.monotonic() - started) * 1000)})
+    return result, b""
+
+
 @app.get("/api/v1/diagnostics/celestrak")
-def diagnose_celestrak():
-    """One-shot, read-only GP CSV connectivity check. Never stores a snapshot."""
+def diagnose_celestrak(refresh: bool = False):
+    """Read-only DNS/TCP/TLS/HTTP diagnostics; refresh=1 bypasses cache; never stores snapshots."""
     global _CELESTRAK_DIAGNOSTIC_CACHE
     now = time.time()
-    if _CELESTRAK_DIAGNOSTIC_CACHE and now - _CELESTRAK_DIAGNOSTIC_CACHE[0] < _CELESTRAK_DIAGNOSTIC_TTL_SECONDS:
+    if (not refresh and _CELESTRAK_DIAGNOSTIC_CACHE
+            and now - _CELESTRAK_DIAGNOSTIC_CACHE[0] < _CELESTRAK_DIAGNOSTIC_TTL_SECONDS):
         cached = dict(_CELESTRAK_DIAGNOSTIC_CACHE[1])
         cached["cache"] = {
             "hit": True,
@@ -712,19 +802,20 @@ def diagnose_celestrak():
         return cached
 
     catalog_id = 25544
-    gp_url = f"https://celestrak.org/NORAD/elements/gp.php?CATNR={catalog_id}&FORMAT=CSV"
-    supgp_url = f"https://celestrak.org/NORAD/elements/supplemental/sup-gp.php?CATNR={catalog_id}&FORMAT=CSV"
+    host = "celestrak.org"
+    gp_url = f"https://{host}/NORAD/elements/gp.php?CATNR={catalog_id}&FORMAT=CSV"
+    supgp_url = f"https://{host}/NORAD/elements/supplemental/sup-gp.php?CATNR={catalog_id}&FORMAT=CSV"
     headers = {
         "User-Agent": "DE-ORBIT/1.0 (read-only connectivity diagnostic)",
         "Accept": "text/csv",
         "Accept-Encoding": "identity",
     }
-    started = time.monotonic()
     result = {
         "diagnostic": "celestrak_gp_csv",
         "checked_at_utc": datetime.now(timezone.utc).isoformat(),
         "catalog_id_tested": catalog_id,
         "status": "error",
+        "phases": _probe_transport(host),
         "primary": {
             "source": "CelesTrak GP OMM (CSV)",
             "url": gp_url,
@@ -734,11 +825,15 @@ def diagnose_celestrak():
             "csv_header_valid": False,
             "omm_record_valid": False,
         },
+        "independent_probe": {
+            "source": "GitHub API (independent host)",
+            "phases": _probe_transport("api.github.com"),
+        },
         "supplemental": {
             "source": "CelesTrak SupGP OMM (CSV)",
             "url": supgp_url,
             "tested": False,
-            "note": "Not requested by this diagnostic. CelesTrak GP and SupGP are the same provider, not independent networks.",
+            "note": "Not requested. GP and SupGP are products of the same provider, not independent networks.",
         },
         "cors": {
             "configured": True,
@@ -747,38 +842,41 @@ def diagnose_celestrak():
             "configured_origins": [x.strip() for x in os.getenv("ALLOWED_ORIGINS", "*").split(",") if x.strip()],
         },
         "snapshot_written": False,
-        "cache": {"hit": False, "ttl_seconds": _CELESTRAK_DIAGNOSTIC_TTL_SECONDS},
+        "cache": {"hit": False, "forced_refresh": bool(refresh),
+                  "ttl_seconds": _CELESTRAK_DIAGNOSTIC_TTL_SECONDS},
     }
-    try:
-        request = urllib.request.Request(gp_url, headers=headers)
-        with urllib.request.urlopen(request, timeout=10) as response:
-            raw = response.read(256 * 1024).decode("utf-8-sig", errors="replace")
-            result["primary"]["http_status"] = response.status
-            result["primary"]["content_type"] = response.headers.get("Content-Type")
-        result["primary"]["latency_ms"] = round((time.monotonic() - started) * 1000)
-        reader = csv.DictReader(io.StringIO(raw))
-        result["primary"]["csv_header_valid"] = bool(reader.fieldnames and "NORAD_CAT_ID" in
-            {str(name).strip().upper() for name in reader.fieldnames})
-        if not result["primary"]["csv_header_valid"]:
-            raise ValueError("HTTP 200 received, but CSV header does not contain NORAD_CAT_ID")
-        parsed = _parse_omm_csv(raw, catalog_id)
-        result["primary"]["omm_record_valid"] = parsed.get("validation") == "passed"
-        result["primary"]["epoch_utc"] = parsed.get("epoch_utc")
-        result["primary"]["object_name"] = parsed.get("name")
-        result["status"] = "ok"
-    except urllib.error.HTTPError as exc:
-        result["primary"]["http_status"] = exc.code
-        result["primary"]["latency_ms"] = round((time.monotonic() - started) * 1000)
-        result["primary"]["error_kind"] = "http_error"
-        result["primary"]["error"] = f"HTTP {exc.code}"
-        result["primary"]["response_excerpt"] = exc.read(400).decode("utf-8", errors="replace")
-    except Exception as exc:
-        result["primary"]["latency_ms"] = round((time.monotonic() - started) * 1000)
-        result["primary"]["error_kind"] = _network_error_kind(exc)
-        result["primary"]["error"] = str(exc)[:300]
-    _CELESTRAK_DIAGNOSTIC_CACHE = (now, result)
-    return result
 
+    primary_http, raw = _probe_http(gp_url, headers, 256 * 1024)
+    result["primary"].update(primary_http)
+    if raw:
+        try:
+            decoded = raw.decode("utf-8-sig", errors="replace")
+            reader = csv.DictReader(io.StringIO(decoded))
+            result["primary"]["csv_header_valid"] = bool(
+                reader.fieldnames and "NORAD_CAT_ID" in
+                {str(name).strip().upper() for name in reader.fieldnames}
+            )
+            if not result["primary"]["csv_header_valid"]:
+                raise ValueError("HTTP response received, but CSV header does not contain NORAD_CAT_ID")
+            parsed = _parse_omm_csv(decoded, catalog_id)
+            result["primary"]["omm_record_valid"] = parsed.get("validation") == "passed"
+            result["primary"]["epoch_utc"] = parsed.get("epoch_utc")
+            result["primary"]["object_name"] = parsed.get("name")
+            result["status"] = "ok" if result["primary"]["omm_record_valid"] else "error"
+        except Exception as exc:
+            result["primary"]["error_kind"] = "validation_error"
+            result["primary"]["error"] = str(exc)[:240]
+
+    independent_http, _ = _probe_http(
+        "https://api.github.com/",
+        {"User-Agent": "DE-ORBIT/1.0 (read-only connectivity diagnostic)",
+         "Accept": "application/vnd.github+json"},
+        512,
+    )
+    result["independent_probe"]["http"] = independent_http
+    result["checked_at_utc"] = datetime.now(timezone.utc).isoformat()
+    _CELESTRAK_DIAGNOSTIC_CACHE = (time.time(), result)
+    return result
 
 def _parse_omm_payload(raw: str, catalog_id: int) -> dict:
     payload = json.loads(raw)

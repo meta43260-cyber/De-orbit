@@ -444,7 +444,7 @@ function render(p,res,weather){
     try{drawDecay(res.history);}catch(e){console.error(e);}
     try{drawRate(res.history);}catch(e){console.error(e);}
     try{renderOrbitRecords(res.history,p);}catch(e){console.error(e);}
-    try{drawProb(p);catch(e){console.error(e);}
+    try{drawProb(p);}catch(e){console.error(e);}
     try{drawMap(res,p);}catch(e){console.error(e);}
   },100);
 }

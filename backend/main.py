@@ -732,7 +732,7 @@ def _parse_omm_payload(raw: str, catalog_id: int) -> dict:
 
 def _parse_omm_csv(raw: str, catalog_id: int) -> dict:
     """Parse CelesTrak CSV while retaining its original OMM field names and values."""
-    reader = csv.DictReader(io.StringIO(raw.lstrip("\\ufeff")))
+    reader = csv.DictReader(io.StringIO(raw.lstrip("\ufeff")))
     if not reader.fieldnames:
         raise ValueError("CelesTrak CSV response has no header")
     records = [{str(k).strip(): v for k, v in row.items() if k is not None}

@@ -74,15 +74,34 @@ def _supabase_request(method: str, path: str, payload=None, prefer: str = "retur
                "Accept": "application/json", "Content-Type": "application/json",
                "Prefer": prefer}
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=20) as response:
-            raw = response.read().decode("utf-8", errors="replace")
-            return raw, dict(response.headers.items())
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:500]
-        raise HTTPException(status_code=503, detail="Supabase DE-ORBIT: " + detail) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="เชื่อมต่อ Supabase DE-ORBIT ไม่สำเร็จ: " + str(exc)[:240]) from exc
+
+    # Retry reads once after a transient timeout/network interruption. Never retry
+    # writes automatically: a timed-out POST may already have committed in Postgres.
+    attempts = 2 if method.upper() in ("GET", "HEAD") else 1
+    last_error = None
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as response:
+                raw = response.read().decode("utf-8", errors="replace")
+                return raw, dict(response.headers.items())
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:500]
+            raise HTTPException(status_code=503, detail="Supabase DE-ORBIT: " + detail) from exc
+        except (TimeoutError, OSError, urllib.error.URLError) as exc:
+            last_error = exc
+            if attempt + 1 < attempts:
+                time.sleep(1)
+                continue
+            break
+        except Exception as exc:
+            last_error = exc
+            break
+
+    raise HTTPException(
+        status_code=503,
+        detail=f"เชื่อมต่อ Supabase DE-ORBIT ไม่สำเร็จ ({method.upper()} {path.split('?')[0]}): "
+               + str(last_error)[:240],
+    ) from last_error
 
 
 _OMM_SNAPSHOT_LOCK = threading.RLock()

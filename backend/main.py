@@ -764,6 +764,33 @@ def get_latest_omm(catalog_id: int):
         result["cache"] = {"hit": True, "age_seconds": round(now - cached[0]), "ttl_seconds": _TLE_CACHE_TTL_SECONDS}
         return result
 
+    # Restore the one-hour GP cache from the latest persisted snapshot after a Render restart.
+    cached_raw, _ = _supabase_request(
+        "GET",
+        f"omm_snapshots?select=captured_at_utc,raw_response&norad_id=eq.{catalog_id}"
+        "&order=captured_at_utc.desc&limit=1",
+    )
+    cached_rows = json.loads(cached_raw or "[]")
+    if cached_rows:
+        saved = cached_rows[0]
+        try:
+            captured_at = datetime.fromisoformat(str(saved["captured_at_utc"]).replace("Z", "+00:00"))
+            if captured_at.tzinfo is None:
+                captured_at = captured_at.replace(tzinfo=timezone.utc)
+            age_seconds = (datetime.now(timezone.utc) - captured_at.astimezone(timezone.utc)).total_seconds()
+            if 0 <= age_seconds < _TLE_CACHE_TTL_SECONDS and isinstance(saved.get("raw_response"), dict):
+                result = dict(saved["raw_response"])
+                result["cache"] = {
+                    "hit": True,
+                    "age_seconds": round(age_seconds),
+                    "ttl_seconds": _TLE_CACHE_TTL_SECONDS,
+                    "persistent": True,
+                }
+                _OMM_SOURCE_CACHE[catalog_id] = (now, result)
+                return result
+        except (KeyError, TypeError, ValueError):
+            pass
+
     selected = _fetch_spacetrack_omm(catalog_id)
     result = {
         "catalog_id": catalog_id,

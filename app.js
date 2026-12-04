@@ -1,6 +1,7 @@
 // ===== Thai Re-entry Predictor app.js v5.2 Unified TLE/OMM =====
 // หมายเหตุ: ผลลัพธ์เป็นการประมาณจากข้อมูล TLE สาธารณะ ไม่ใช่การพยากรณ์ระดับปฏิบัติการ
 const DAY=86400000,HOUR=3600000;
+const API_BASE_URL='https://thai-reentry-predictor-api.onrender.com';
 const MU_A=42241.1;            // กม. : a = MU_A / n^(2/3)  (n = รอบ/วัน)
 const RE_KM=6378.137;
 const REENTRY_ALT=120;         // กม. ระดับที่ถือว่าเข้าสู่ชั้นบรรยากาศหนาแน่น (entry interface)
@@ -62,8 +63,7 @@ function collectCatalogRecord(id,record){
 function loadCache(id){try{return JSON.parse(localStorage.getItem(CKEY(id)));}catch(e){return null;}}
 function saveCache(id,tle){try{localStorage.setItem(CKEY(id),JSON.stringify({t:Date.now(),tle:tle}));}catch(e){}}
 async function fetchTLE(id){
-  const apiBase=(localStorage.getItem('reentryApiBase')||'').trim().replace(/\/+$/,'');
-  if(!apiBase)throw new Error('DE-ORBIT ใช้ Space-Track เป็นแหล่งข้อมูลเดียว กรุณาตั้งค่า Backend API URL ก่อน');
+  const apiBase=API_BASE_URL;
   let tleCandidate=null;
   try{
     const response=await fetch(apiBase+'/api/v1/tle/'+encodeURIComponent(id),{headers:{'Accept':'application/json'}});
@@ -285,7 +285,7 @@ document.addEventListener('DOMContentLoaded',()=>{
   if(!watchlist.includes(curNorad))watchlist.push(curNorad);
   saveWatch();
   document.getElementById('noradInput').value=curNorad;
-  const apiField=document.getElementById('apiBaseUrl');if(apiField)apiField.value=localStorage.getItem('reentryApiBase')||'';
+
   map=L.map('map').setView([10,100],3);
   const esri=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{attribution:'Tiles © Esri',maxZoom:18}).addTo(map);
   esri.on('tileerror',()=>{if(!tileFailed){tileFailed=true;map.removeLayer(esri);L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap',maxZoom:18}).addTo(map);}});
@@ -663,12 +663,12 @@ function tleAgeLabel(epoch){
 async function fetchCloudTLE(){
   const btn=document.getElementById('fetchCloudTleBtn');
   const status=document.getElementById('simRunStatus');
-  const base=document.getElementById('apiBaseUrl').value.trim().replace(/\/+$/,'');
+  const base=API_BASE_URL;
   const id=String(document.getElementById('cloudNoradInput').value||document.getElementById('noradInput').value||curNorad||'').trim();
   try{
-    if(!base)throw new Error('กรุณาใส่ Backend API URL จาก Render ก่อน');
+
     if(!/^\d{1,6}$/.test(id)||Number(id)<1||Number(id)>999999)throw new Error('Catalog ID ต้องเป็นตัวเลข 1–999999');
-    localStorage.setItem('reentryApiBase',base);
+
     btn.disabled=true;btn.classList.add('opacity-50');
     setCloudTleInfo('กำลังดึง GP OMM จาก Space-Track… หาก Render เพิ่งพักบริการ อาจใช้เวลาเริ่มระบบ 30–60 วินาที','text-yellow-300');
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),90000);
@@ -720,9 +720,8 @@ async function runCloudSimulation(){
   const status=document.getElementById('simRunStatus');
   btn.disabled=true;btn.classList.add('opacity-50');
   try{
-    const base=document.getElementById('apiBaseUrl').value.trim().replace(/\/+$/,'');
-    if(!base)throw new Error('กรุณาใส่ Backend API URL จาก Render ก่อน');
-    localStorage.setItem('reentryApiBase',base);
+    const base=API_BASE_URL;
+
     if(!cloudTle)throw new Error('กรุณากรอก Catalog ID แล้วกด “ดึง OMM/TLE” ก่อนเริ่มจำลอง');
     const number=id=>Number(document.getElementById(id).value);
     const payload={
@@ -799,10 +798,10 @@ function ommEscape(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(
 function ommValue(f,...keys){for(const k of keys){const u=k.toUpperCase(),l=k.toLowerCase();if(f&&f[k]!=null&&f[k]!=='')return f[k];if(f&&f[u]!=null&&f[u]!=='')return f[u];if(f&&f[l]!=null&&f[l]!=='')return f[l];}return null;}
 function ommNum(f,...keys){const v=ommValue(f,...keys);if(v===null)return null;const n=Number(v);return Number.isFinite(n)?n:null;}
 function ommFmt(v,d=6){return v==null?'-':typeof v==='number'?v.toFixed(d):String(v);}
-function ommApiBase(){return(document.getElementById('ommApiBase')?.value||localStorage.getItem('reentryApiBase')||'').trim().replace(/\/+$/,'');}
+function ommApiBase(){return API_BASE_URL;}
 async function ommApi(path,options={}){
- const base=ommApiBase();if(!base)throw new Error('กรุณากรอก Backend API URL ก่อน');
- localStorage.setItem('reentryApiBase',base);
+ const base=ommApiBase();
+
  let response;
  try{
   response=await fetch(base+path,{...options,headers:{Accept:'application/json',...(options.headers||{})}});
@@ -817,7 +816,7 @@ function ommInitDatabase(){
  const main=document.querySelector('main');if(!main)return;
  main.innerHTML=[
  '<section class="omm-panel"><div class="omm-heading"><div><h2>OMM CATALOG DATABASE</h2><p>ฐานข้อมูลวัตถุวงโคจรและประวัติชุดข้อมูล OMM บน Cloud</p></div><span id="ommDbStatus">กำลังเชื่อมต่อ…</span></div>',
- '<div class="omm-controls"><label>Backend API URL<input id="ommApiBase" type="url" placeholder="https://your-backend.onrender.com"></label><label>NORAD Catalog ID<input id="ommNewId" type="number" min="1" max="999999" step="1" placeholder="เช่น 101526"></label><button onclick="addOmmObject()">เพิ่มวัตถุ</button><button onclick="refreshAll(true)">อัปเดตทั้งหมด</button></div>',
+ '<div class="omm-controls"><label>NORAD Catalog ID<input id="ommNewId" type="number" min="1" max="999999" step="1" placeholder="เช่น 101526"></label><button onclick="addOmmObject()">เพิ่มวัตถุ</button><button onclick="refreshAll(true)">อัปเดตทั้งหมด</button></div>',
  '<p class="omm-note">Backend ดึง GP OMM จาก Space-Track แหล่งเดียวและบันทึก Snapshot ลง Supabase · จำกัดการดึงต่อวัตถุอย่างน้อย 1 ชั่วโมง และเว้นคำขอ 12 วินาที · รองรับ Catalog ID 1–999999</p></section>',
  '<section class="omm-panel"><div class="omm-heading"><div><h3>CATALOG WATCHLIST</h3><p>รายการวัตถุที่บันทึกในฐานข้อมูลกลาง</p></div><span id="ommObjectCount">0 objects</span></div><div class="omm-table-wrap"><table class="omm-table"><thead><tr><th>NORAD ID</th><th>Object</th><th>Snapshots</th><th>Latest Epoch (UTC)</th><th>Last captured (UTC)</th><th>Source</th><th></th></tr></thead><tbody id="ommObjectRows"></tbody></table></div></section>',
  '<section class="omm-panel"><div class="omm-heading"><div><h3 id="ommSelectedTitle">OBJECT HISTORY</h3><p id="ommSelectedSub">เลือกวัตถุจากตารางด้านบนเพื่อดูประวัติ</p></div><div class="omm-actions"><button onclick="refreshOmmObject(selectedOmmId,true)">ดึง OMM ล่าสุด</button><button onclick="exportOmmHistory()">ส่งออก JSON ทั้งหมด</button></div></div>',
@@ -827,7 +826,7 @@ function ommInitDatabase(){
  '<details class="omm-raw"><summary>ดูข้อมูล OMM ดิบของ Snapshot ที่เลือก</summary><pre id="ommRawJson">ยังไม่ได้เลือก Snapshot</pre></details></section>',
  '<p class="omm-footnote">ไม่คำนวณหรือคาดการณ์ Re-entry · ประวัติ OMM จัดเก็บบน Supabase ของ DE-ORBIT แยกจาก Rocket Planner และอ่านย้อนหลังได้แบบแบ่งหน้า ไม่มีการตัดประวัติที่ 200 รายการ</p>'
  ].join('');
- document.getElementById('ommApiBase').value=localStorage.getItem('reentryApiBase')||'';
+
  setText('status','OMM database');
  loadOmmCatalog();
 }

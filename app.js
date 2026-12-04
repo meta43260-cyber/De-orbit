@@ -927,13 +927,13 @@ function showOmmSnapshot(snapshotId){
  const all=ommHistoryCache[selectedOmmId]?.items||[],s=all.find(x=>String(x.id)===String(snapshotId));
  setText('ommRawJson',s?JSON.stringify(s.raw_response,null,2):'ไม่พบ Snapshot ในหน้าที่โหลด');
 }
-async function refreshOmmObject(id,force=false){
+async function refreshOmmObject(id,force=false,deferCatalog=false){
  if(!id)return;
  const status=document.getElementById('ommDbStatus');
  try{
   if(status)status.textContent='กำลังดึง OMM ของ NORAD '+id+'…';
   await ommApi('/api/v1/omm/'+encodeURIComponent(id),{method:'GET'});
-  await loadOmmCatalog();
+  if(deferCatalog){await loadOmmHistory(id,false);}else{await loadOmmCatalog();}
   if(status)status.textContent='บันทึก Snapshot ของ NORAD '+id+' ลง Cloud แล้ว';
  }catch(e){if(status)status.textContent=e.message;}
 }
@@ -941,7 +941,8 @@ async function refreshAll(force=false){
  if(ommBusy)return;ommBusy=true;
  try{
   const ids=ommObjects.slice();
-  for(const id of ids)await refreshOmmObject(id,true);
+  for(const id of ids)await refreshOmmObject(id,true,true);
+  await loadOmmCatalog();
   const s=document.getElementById('ommDbStatus');if(s)s.textContent='อัปเดตเสร็จ · '+new Date().toLocaleString('th-TH');
  }finally{ommBusy=false;}
 }

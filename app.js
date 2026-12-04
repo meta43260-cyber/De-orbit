@@ -432,6 +432,11 @@ function render(p,res,weather){
   setText('noradId',curNorad);
   setText('inclination',inc.toFixed(2)+'°');
   setText('currentAlt',p.currentAltitude.toFixed(1)+' กม.');
+  setText('heroAltitude',p.currentAltitude.toFixed(2)+' km');
+  setText('heroInclination',p.inclination.toFixed(3)+'°');
+  setText('heroEpochs',String(res.history.length));
+  const heroRates=decaySeries(res.history).filter(x=>x.rate!==null&&Number.isFinite(x.rate));
+  setText('heroRate',heroRates.length?heroRates[heroRates.length-1].rate.toFixed(4)+' km/day':'รอข้อมูลเพิ่ม');
   setText('bstar',p.bstar?p.bstar.toExponential(2):'-');
   setText('kpIndex',p.kp!=null?p.kp.toFixed(1):'-');
   setText('tleAge',p.tleAge.toFixed(1)+' ชม.');

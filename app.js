@@ -64,6 +64,9 @@ function saveCache(id,tle){try{localStorage.setItem(CKEY(id),JSON.stringify({t:D
 async function fetchTLE(id){
   let tle=null;
   const apiBase=(localStorage.getItem('reentryApiBase')||'').trim().replace(/\/+$/,'');
+  if(Number(id)>99999&&!apiBase){
+    throw new Error('NORAD ID 6 หลักต้องเชื่อมต่อ Backend API เพื่อดึง OMM ก่อน กรุณาตั้งค่า Backend API URL ในแท็บ Cloud Simulation');
+  }
   if(apiBase){
     let tleCandidate=null;
     try{
@@ -276,7 +279,7 @@ function saveWatch(){try{localStorage.setItem('reentry_watch',JSON.stringify(wat
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 function addToWatch(id){
   id=String(parseInt(id,10));
-  if(!id||id==='NaN'||id==='0'||Number(id)>99999){toast('โมดูลวงโคจรเดิมรองรับ NORAD 1-99999; ID 6 หลักใช้ผ่าน OMM Cloud Simulation');return false;}
+  if(!/^\d{1,6}$/.test(id)||Number(id)<1||Number(id)>999999){toast('NORAD ID ต้องเป็นตัวเลข 1–999999');return false;}
   if(watchlist.length>=10&&!watchlist.includes(id)){toast('ติดตามได้สูงสุด 10 วัตถุ');return false;}
   if(!watchlist.includes(id))watchlist.push(id);
   saveWatch();return true;

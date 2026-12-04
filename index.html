@@ -50,9 +50,16 @@ body{background:linear-gradient(135deg,#0c1445 0%,#1a1a2e 50%,#16213e 100%);min-
 
   <section class="glass rounded-xl p-5 bg-gradient-to-br from-green-900/40 to-blue-900/40">
     <div class="flex items-center justify-between mb-4">
-      <h2 class="text-lg font-bold text-green-400">🎯 ผลการพยากรณ์</h2>
+      <h2 class="text-lg font-bold text-green-400">📡 สถานะวงโคจรและการสลายตัว</h2>
       <span id="confidenceBadge" class="text-xs px-2 py-1 rounded-full bg-gray-600" title="คะแนนคุณภาพข้อมูลแบบฮิวริสติก ไม่ใช่ความน่าจะเป็น">-</span>
     </div>
+    <div class="grid grid-cols-2 gap-3 mb-4">
+      <div class="bg-black/30 rounded-lg p-3"><p class="text-xs text-gray-400">ระดับความสูงโดยประมาณ</p><p id="heroAltitude" class="text-base font-bold">-</p></div>
+      <div class="bg-black/30 rounded-lg p-3"><p class="text-xs text-gray-400">อัตราการสูญเสียล่าสุด</p><p id="heroRate" class="text-base font-bold text-orange-300">-</p></div>
+      <div class="bg-black/30 rounded-lg p-3"><p class="text-xs text-gray-400">จำนวนข้อมูล Epoch</p><p id="heroEpochs" class="text-base font-bold">-</p></div>
+      <div class="bg-black/30 rounded-lg p-3"><p class="text-xs text-gray-400">Inclination</p><p id="heroInclination" class="text-base font-bold">-</p></div>
+    </div>
+    <h3 class="text-sm font-semibold text-blue-200 mb-2">ประมาณการ Re-entry</h3>
     <div class="grid grid-cols-2 gap-3 mb-4">
       <div class="bg-black/30 rounded-lg p-3">
         <p class="text-xs text-gray-400">เวลา UTC</p>

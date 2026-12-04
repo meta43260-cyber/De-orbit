@@ -44,7 +44,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"] if origins.strip() == "*" else [x.strip() for x in origins.split(",") if x.strip()],
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["*"],
 )
 
@@ -565,6 +565,7 @@ def get_latest_tle(norad_id: int):
     if cached and now - cached[0] < _TLE_CACHE_TTL_SECONDS:
         result = dict(cached[1])
         result["cache"] = {"hit": True, "age_seconds": round(now - cached[0]), "ttl_seconds": _TLE_CACHE_TTL_SECONDS}
+        _persist_omm_snapshot(result)
         return result
 
     headers = {"User-Agent": "Thai-Reentry-Predictor/5.1 (educational research tool)"}

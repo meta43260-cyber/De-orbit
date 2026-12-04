@@ -789,7 +789,7 @@ def get_latest_omm(catalog_id: int):
     return result
 
 
-@app.get("/api/v1/omm/catalog")
+@app.get("/api/v1/omm-catalog")
 def list_omm_catalog():
     raw, _ = _supabase_request("GET", "satellite_catalog?select=norad_id,object_name,first_seen_at,last_seen_at&order=last_seen_at.desc")
     return {"items": json.loads(raw or "[]")}

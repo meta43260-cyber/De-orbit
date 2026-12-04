@@ -7,11 +7,10 @@ from __future__ import annotations
 
 import math
 import json
-import csv
-import io
 import os
-import socket
-import ssl
+import http.cookiejar
+import threading
+import urllib.parse
 import urllib.error
 import urllib.request
 import time
@@ -27,7 +26,7 @@ from sgp4.api import Satrec, SGP4_ERRORS, jday, WGS72
 from sgp4.omm import initialize as initialize_omm
 from sgp4.exporter import export_tle
 
-APP_VERSION = "5.2.0-unified-tle-omm-alpha"
+APP_VERSION = "5.3.0-spacetrack-only"
 MU = 3.986004418e14          # m^3/s^2
 RE = 6378137.0               # WGS-84 equatorial radius, m
 J2 = 1.08262668e-3
@@ -509,9 +508,16 @@ def health():
     return {"status": "ok", "version": APP_VERSION, "atmosphere_model": "NRLMSISE-00"}
 
 
-# In-memory cache: CelesTrak asks clients not to poll GP data more often than every 2 hours.
+# Space-Track GP data is queried at most once per object per hour.
 _TLE_SOURCE_CACHE: dict[int, tuple[float, dict]] = {}
-_TLE_CACHE_TTL_SECONDS = 7200
+_OMM_SOURCE_CACHE: dict[int, tuple[float, dict]] = {}
+_TLE_CACHE_TTL_SECONDS = 3600
+_SPACETRACK_COOKIE_JAR = http.cookiejar.CookieJar()
+_SPACETRACK_OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(_SPACETRACK_COOKIE_JAR))
+_SPACETRACK_LOCK = threading.RLock()
+_SPACETRACK_AUTHENTICATED = False
+_SPACETRACK_LAST_REQUEST = 0.0
+_SPACETRACK_MIN_REQUEST_INTERVAL = 12.1
 
 
 def _tle_epoch(line1: str) -> datetime:
@@ -546,28 +552,120 @@ def _parse_tle_text(raw: str, norad_id: int) -> tuple[str, str, str]:
     raise ValueError(f"No valid 2-line element set for NORAD {norad_id}")
 
 
-def _fetch_tle_candidate(url: str, source: str, norad_id: int, headers: dict) -> dict:
-    request = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(request, timeout=6) as response:
-        raw = response.read().decode("utf-8", errors="replace")
-    name, line1, line2 = _parse_tle_text(raw, norad_id)
-    epoch = _tle_epoch(line1)
-    return {
-        "norad_id": norad_id, "name": name, "line1": line1, "line2": line2,
-        "epoch_utc": epoch.isoformat(), "epoch_timestamp": epoch.timestamp(),
-        "source": source, "source_url": url, "validation": "passed",
-    }
+def _spacetrack_credentials():
+    identity = os.getenv("SPACETRACK_IDENTITY", "").strip()
+    password = os.getenv("SPACETRACK_PASSWORD", "")
+    if not identity or not password:
+        raise HTTPException(
+            status_code=503,
+            detail="ยังไม่ได้ตั้งค่า SPACETRACK_IDENTITY และ SPACETRACK_PASSWORD ใน Render Environment",
+        )
+    return identity, password
+
+
+def _spacetrack_login(force: bool = False):
+    global _SPACETRACK_AUTHENTICATED
+    identity, password = _spacetrack_credentials()
+    if _SPACETRACK_AUTHENTICATED and not force:
+        return
+    if force:
+        _SPACETRACK_COOKIE_JAR.clear()
+        _SPACETRACK_AUTHENTICATED = False
+    payload = urllib.parse.urlencode({"identity": identity, "password": password}).encode("utf-8")
+    request = urllib.request.Request(
+        "https://www.space-track.org/ajaxauth/login",
+        data=payload,
+        headers={"Content-Type": "application/x-www-form-urlencoded",
+                 "User-Agent": "DE-ORBIT/1.0 (Space-Track GP OMM client)"},
+        method="POST",
+    )
+    try:
+        with _SPACETRACK_OPENER.open(request, timeout=20) as response:
+            message = response.read(4096).decode("utf-8", errors="replace")
+        if "login failed" in message.lower() or "failed" == message.strip().lower():
+            raise ValueError("Space-Track rejected the account credentials")
+        _SPACETRACK_AUTHENTICATED = True
+    except Exception as exc:
+        _SPACETRACK_AUTHENTICATED = False
+        raise HTTPException(
+            status_code=503,
+            detail="เข้าสู่ระบบ Space-Track ไม่สำเร็จ ตรวจสอบบัญชีและการเชื่อมต่อของ Backend",
+        ) from exc
+
+
+def _spacetrack_get(path: str) -> str:
+    global _SPACETRACK_LAST_REQUEST
+    with _SPACETRACK_LOCK:
+        _spacetrack_login()
+        wait = _SPACETRACK_MIN_REQUEST_INTERVAL - (time.monotonic() - _SPACETRACK_LAST_REQUEST)
+        if wait > 0:
+            time.sleep(wait)
+        url = "https://www.space-track.org/" + path.lstrip("/")
+        request = urllib.request.Request(
+            url,
+            headers={"Accept": "application/json",
+                     "User-Agent": "DE-ORBIT/1.0 (Space-Track GP OMM client)"},
+        )
+        try:
+            with _SPACETRACK_OPENER.open(request, timeout=25) as response:
+                raw = response.read().decode("utf-8", errors="replace")
+            _SPACETRACK_LAST_REQUEST = time.monotonic()
+            if "login failed" in raw[:500].lower():
+                _spacetrack_login(force=True)
+                with _SPACETRACK_OPENER.open(request, timeout=25) as response:
+                    raw = response.read().decode("utf-8", errors="replace")
+                _SPACETRACK_LAST_REQUEST = time.monotonic()
+            return raw
+        except urllib.error.HTTPError as exc:
+            _SPACETRACK_LAST_REQUEST = time.monotonic()
+            if exc.code in (401, 403):
+                _spacetrack_login(force=True)
+                try:
+                    with _SPACETRACK_OPENER.open(request, timeout=25) as response:
+                        raw = response.read().decode("utf-8", errors="replace")
+                    _SPACETRACK_LAST_REQUEST = time.monotonic()
+                    return raw
+                except Exception as retry_exc:
+                    raise HTTPException(status_code=503, detail="Space-Track ปฏิเสธคำขอหลังเข้าสู่ระบบใหม่") from retry_exc
+            raise HTTPException(status_code=503, detail=f"Space-Track ตอบ HTTP {exc.code}") from exc
+        except HTTPException:
+            raise
+        except Exception as exc:
+            _SPACETRACK_LAST_REQUEST = time.monotonic()
+            raise HTTPException(status_code=503, detail="เชื่อมต่อ Space-Track ไม่สำเร็จ: " + str(exc)[:180]) from exc
+
+
+def _fetch_spacetrack_omm(catalog_id: int) -> dict:
+    path = (
+        "basicspacedata/query/class/gp/NORAD_CAT_ID/"
+        + str(catalog_id)
+        + "/orderby/EPOCH%20desc/limit/1/format/json"
+    )
+    raw = _spacetrack_get(path)
+    try:
+        item = _parse_omm_payload(raw, catalog_id)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Space-Track ไม่มี OMM ที่ผ่านการตรวจสอบสำหรับ Catalog ID {catalog_id}: {str(exc)[:180]}",
+        ) from exc
+    item.update({
+        "source": "Space-Track GP OMM (JSON)",
+        "source_url": "https://www.space-track.org/" + path,
+        "relationship": "Official Space-Track GP catalog",
+        "latency_ms": None,
+    })
+    return item
 
 
 @app.get("/api/v1/tle/{norad_id}")
 def get_latest_tle(norad_id: int):
-    """Compare available public GP/SupGP TLE feeds and select the newest valid Epoch."""
+    """Return a legacy two-line export derived only from the validated Space-Track GP OMM."""
     if not 1 <= norad_id <= 99999:
         raise HTTPException(
             status_code=422,
-            detail="TLE แบบ 2-line รองรับ NORAD ID 1–99999 เท่านั้น; วัตถุที่มี Catalog ID 6 หลักต้องใช้ OMM/JSON",
+            detail="TLE แบบ 2-line รองรับ NORAD ID 1–99999 เท่านั้น; ใช้ OMM สำหรับ Catalog ID 6 หลัก",
         )
-
     now = time.time()
     cached = _TLE_SOURCE_CACHE.get(norad_id)
     if cached and now - cached[0] < _TLE_CACHE_TTL_SECONDS:
@@ -575,308 +673,29 @@ def get_latest_tle(norad_id: int):
         result["cache"] = {"hit": True, "age_seconds": round(now - cached[0]), "ttl_seconds": _TLE_CACHE_TTL_SECONDS}
         return result
 
-    headers = {"User-Agent": "Thai-Reentry-Predictor/5.1 (educational research tool)"}
-    source_specs = [
-        ("CelesTrak GP", f"https://celestrak.org/NORAD/elements/gp.php?CATNR={norad_id}&FORMAT=tle",
-         "CelesTrak data service; primary GP feed"),
-        ("CelesTrak SupGP", f"https://celestrak.org/NORAD/elements/supplemental/sup-gp.php?CATNR={norad_id}&FORMAT=tle",
-         "CelesTrak supplemental feed; not an independent tracking network"),
-    ]
-    candidates = []
-    source_status = []
-
-    for source, url, relationship in source_specs:
-        started = time.monotonic()
-        try:
-            candidate = _fetch_tle_candidate(url, source, norad_id, headers)
-            candidate["relationship"] = relationship
-            candidate["latency_ms"] = round((time.monotonic() - started) * 1000)
-            candidates.append(candidate)
-            source_status.append({
-                "source": source, "status": "ok", "epoch_utc": candidate["epoch_utc"],
-                "latency_ms": candidate["latency_ms"], "relationship": relationship,
-            })
-        except urllib.error.HTTPError as exc:
-            source_status.append({"source": source, "status": "error", "error": f"HTTP {exc.code}",
-                                  "latency_ms": round((time.monotonic() - started) * 1000),
-                                  "relationship": relationship})
-        except Exception as exc:
-            source_status.append({"source": source, "status": "error", "error": str(exc)[:240],
-                                  "latency_ms": round((time.monotonic() - started) * 1000),
-                                  "relationship": relationship})
-
-    mirror_url = f"https://tle.ivanstanojevic.me/api/tle/{norad_id}"
-    started = time.monotonic()
-    mirror_relationship = "Community mirror; documented as CelesTrak-derived, not an independent tracking network"
-    try:
-        request = urllib.request.Request(mirror_url, headers=headers)
-        with urllib.request.urlopen(request, timeout=6) as response:
-            payload = json.loads(response.read().decode("utf-8", errors="replace"))
-        returned_id = int(payload.get("satelliteId", payload.get("satellite_id", norad_id)))
-        if returned_id != norad_id:
-            raise ValueError(f"Mirror returned NORAD ID {returned_id}, expected {norad_id}")
-        name = str(payload.get("name") or f"NORAD {norad_id}")
-        line1, line2 = str(payload.get("line1") or "").strip(), str(payload.get("line2") or "").strip()
-        if not tle_checksum_ok(line1) or not tle_checksum_ok(line2):
-            raise ValueError("Mirror TLE checksum mismatch")
-        if int(line1[2:7]) != norad_id or int(line2[2:7]) != norad_id:
-            raise ValueError("Mirror TLE catalog number mismatch")
-        epoch = _tle_epoch(line1)
-        candidates.append({
-            "norad_id": norad_id, "name": name, "line1": line1, "line2": line2,
-            "epoch_utc": epoch.isoformat(), "epoch_timestamp": epoch.timestamp(),
-            "source": "TLE API mirror", "source_url": mirror_url, "validation": "passed",
-            "relationship": mirror_relationship,
-            "latency_ms": round((time.monotonic() - started) * 1000),
-        })
-        source_status.append({"source": "TLE API mirror", "status": "ok", "epoch_utc": epoch.isoformat(),
-                              "latency_ms": round((time.monotonic() - started) * 1000),
-                              "relationship": mirror_relationship})
-    except urllib.error.HTTPError as exc:
-        source_status.append({"source": "TLE API mirror", "status": "error", "error": f"HTTP {exc.code}",
-                              "latency_ms": round((time.monotonic() - started) * 1000),
-                              "relationship": mirror_relationship})
-    except Exception as exc:
-        source_status.append({"source": "TLE API mirror", "status": "error", "error": str(exc)[:240],
-                              "latency_ms": round((time.monotonic() - started) * 1000),
-                              "relationship": mirror_relationship})
-
-    if not candidates:
-        raise HTTPException(status_code=503, detail={
-            "message": f"ไม่พบ TLE ที่ผ่านการตรวจสอบสำหรับ NORAD {norad_id}",
-            "sources_checked": source_status,
-        })
-
-    candidates.sort(key=lambda item: item["epoch_timestamp"], reverse=True)
-    selected = candidates[0]
-    fetched_at = datetime.now(timezone.utc).isoformat()
-    age_hours = (datetime.now(timezone.utc) - _tle_epoch(selected["line1"])).total_seconds() / 3600.0
+    omm_result = get_latest_omm(norad_id)
+    tle = omm_result.get("tle_export")
+    if not tle:
+        raise HTTPException(status_code=503, detail="Space-Track OMM ไม่มีข้อมูลเพียงพอสำหรับส่งออก TLE")
+    age_hours = (datetime.now(timezone.utc) - datetime.fromisoformat(omm_result["epoch_utc"])).total_seconds() / 3600.0
     result = {
-        "norad_id": norad_id, "name": selected["name"],
-        "line1": selected["line1"], "line2": selected["line2"],
-        "epoch_utc": selected["epoch_utc"], "source": selected["source"],
-        "source_url": selected["source_url"], "fetched_at_utc": fetched_at,
-        "selected_source": selected["source"],
-        "selection_method": "newest_valid_epoch",
+        "norad_id": norad_id,
+        "name": omm_result["name"],
+        "line1": tle["line1"],
+        "line2": tle["line2"],
+        "epoch_utc": omm_result["epoch_utc"],
+        "source": omm_result["source"],
+        "source_url": omm_result["source_url"],
+        "fetched_at_utc": datetime.now(timezone.utc).isoformat(),
+        "selected_source": omm_result["source"],
+        "selection_method": "validated_spacetrack_gp_omm",
         "epoch_age_hours": round(age_hours, 2),
         "freshness": "stale_over_72h" if age_hours > 72 else "stale_over_24h" if age_hours > 24 else "under_24h",
-        "candidates": [
-            {k: v for k, v in item.items() if k != "epoch_timestamp"}
-            for item in candidates
-        ],
-        "sources_checked": source_status,
-        "source_independence_note": "These feeds are not three independent tracking networks. CelesTrak GP and SupGP are CelesTrak products; the community mirror is CelesTrak-derived.",
         "cache": {"hit": False, "ttl_seconds": _TLE_CACHE_TTL_SECONDS},
     }
     _TLE_SOURCE_CACHE[norad_id] = (now, result)
     return result
 
-
-
-# OMM catalog feed: accepts five- and six-digit catalog IDs and preserves full OMM fields.
-_OMM_SOURCE_CACHE: dict[int, tuple[float, dict]] = {}
-_CELESTRAK_DIAGNOSTIC_CACHE: tuple[float, dict] | None = None
-_CELESTRAK_DIAGNOSTIC_TTL_SECONDS = 900
-
-
-def _network_error_kind(exc: Exception) -> str:
-    """Classify transport failures without exposing credentials or environment values."""
-    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-    if isinstance(reason, socket.gaierror):
-        return "dns"
-    if isinstance(reason, (TimeoutError, socket.timeout)):
-        return "timeout"
-    if isinstance(reason, ValueError):
-        return "validation_error"
-    if isinstance(reason, ssl.SSLError):
-        return "tls"
-    if isinstance(reason, ConnectionRefusedError):
-        return "connection_refused"
-    if isinstance(reason, (ConnectionResetError, BrokenPipeError)):
-        return "connection_reset"
-    return "network_error"
-
-
-def _probe_transport(host: str) -> dict:
-    """Check DNS, TCP/443 and TLS independently; return only non-sensitive diagnostics."""
-    result = {
-        "host": host,
-        "dns": {"status": "error", "latency_ms": None},
-        "tcp": {"status": "not_run", "latency_ms": None},
-        "tls": {"status": "not_run", "latency_ms": None},
-    }
-    started = time.monotonic()
-    try:
-        addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-        result["dns"] = {
-            "status": "ok",
-            "latency_ms": round((time.monotonic() - started) * 1000),
-            "address_count": len(addresses),
-            "addresses": list(dict.fromkeys(item[4][0] for item in addresses))[:8],
-        }
-    except Exception as exc:
-        result["dns"].update({"error_kind": _network_error_kind(exc), "error": str(exc)[:200],
-                              "latency_ms": round((time.monotonic() - started) * 1000)})
-        return result
-
-    family, socktype, proto, _, sockaddr = addresses[0]
-    raw_sock = None
-    try:
-        started = time.monotonic()
-        raw_sock = socket.socket(family, socktype, proto)
-        raw_sock.settimeout(5)
-        raw_sock.connect(sockaddr)
-        result["tcp"] = {"status": "ok", "latency_ms": round((time.monotonic() - started) * 1000)}
-    except Exception as exc:
-        result["tcp"] = {"status": "error", "error_kind": _network_error_kind(exc),
-                         "error": str(exc)[:200],
-                         "latency_ms": round((time.monotonic() - started) * 1000)}
-        if raw_sock:
-            raw_sock.close()
-        return result
-
-    tls_sock = None
-    try:
-        started = time.monotonic()
-        raw_sock.settimeout(5)
-        tls_sock = ssl.create_default_context().wrap_socket(raw_sock, server_hostname=host)
-        result["tls"] = {
-            "status": "ok",
-            "latency_ms": round((time.monotonic() - started) * 1000),
-            "protocol": tls_sock.version(),
-        }
-    except Exception as exc:
-        result["tls"] = {"status": "error", "error_kind": _network_error_kind(exc),
-                         "error": str(exc)[:200],
-                         "latency_ms": round((time.monotonic() - started) * 1000)}
-    finally:
-        if tls_sock:
-            tls_sock.close()
-        elif raw_sock:
-            raw_sock.close()
-    return result
-
-
-def _probe_http(url: str, headers: dict, max_bytes: int = 4096) -> dict:
-    started = time.monotonic()
-    result = {"status": "error", "http_status": None, "latency_ms": None}
-    try:
-        request = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(request, timeout=8) as response:
-            body = response.read(max_bytes)
-            result.update({
-                "status": "ok" if 200 <= response.status < 300 else "http_error",
-                "http_status": response.status,
-                "content_type": response.headers.get("Content-Type"),
-                "bytes_read": len(body),
-                "latency_ms": round((time.monotonic() - started) * 1000),
-            })
-            return result, body
-    except urllib.error.HTTPError as exc:
-        result.update({"status": "http_error", "http_status": exc.code,
-                       "latency_ms": round((time.monotonic() - started) * 1000),
-                       "error": f"HTTP {exc.code}"})
-        try:
-            result["response_excerpt"] = exc.read(300).decode("utf-8", errors="replace")
-        except Exception:
-            pass
-    except Exception as exc:
-        result.update({"error_kind": _network_error_kind(exc), "error": str(exc)[:240],
-                       "latency_ms": round((time.monotonic() - started) * 1000)})
-    return result, b""
-
-
-@app.get("/api/v1/diagnostics/celestrak")
-def diagnose_celestrak(refresh: bool = False):
-    """Read-only DNS/TCP/TLS/HTTP diagnostics; refresh=1 bypasses cache; never stores snapshots."""
-    global _CELESTRAK_DIAGNOSTIC_CACHE
-    now = time.time()
-    if (not refresh and _CELESTRAK_DIAGNOSTIC_CACHE
-            and now - _CELESTRAK_DIAGNOSTIC_CACHE[0] < _CELESTRAK_DIAGNOSTIC_TTL_SECONDS):
-        cached = dict(_CELESTRAK_DIAGNOSTIC_CACHE[1])
-        cached["cache"] = {
-            "hit": True,
-            "age_seconds": round(now - _CELESTRAK_DIAGNOSTIC_CACHE[0]),
-            "ttl_seconds": _CELESTRAK_DIAGNOSTIC_TTL_SECONDS,
-        }
-        return cached
-
-    catalog_id = 25544
-    host = "celestrak.org"
-    gp_url = f"https://{host}/NORAD/elements/gp.php?CATNR={catalog_id}&FORMAT=CSV"
-    supgp_url = f"https://{host}/NORAD/elements/supplemental/sup-gp.php?CATNR={catalog_id}&FORMAT=CSV"
-    headers = {
-        "User-Agent": "DE-ORBIT/1.0 (read-only connectivity diagnostic)",
-        "Accept": "text/csv",
-        "Accept-Encoding": "identity",
-    }
-    result = {
-        "diagnostic": "celestrak_gp_csv",
-        "checked_at_utc": datetime.now(timezone.utc).isoformat(),
-        "catalog_id_tested": catalog_id,
-        "status": "error",
-        "phases": _probe_transport(host),
-        "primary": {
-            "source": "CelesTrak GP OMM (CSV)",
-            "url": gp_url,
-            "latency_ms": None,
-            "http_status": None,
-            "content_type": None,
-            "csv_header_valid": False,
-            "omm_record_valid": False,
-        },
-        "independent_probe": {
-            "source": "GitHub API (independent host)",
-            "phases": _probe_transport("api.github.com"),
-        },
-        "supplemental": {
-            "source": "CelesTrak SupGP OMM (CSV)",
-            "url": supgp_url,
-            "tested": False,
-            "note": "Not requested. GP and SupGP are products of the same provider, not independent networks.",
-        },
-        "cors": {
-            "configured": True,
-            "mode": "wildcard" if os.getenv("ALLOWED_ORIGINS", "*").strip() == "*" else "allowlist",
-            "allow_credentials": False,
-            "configured_origins": [x.strip() for x in os.getenv("ALLOWED_ORIGINS", "*").split(",") if x.strip()],
-        },
-        "snapshot_written": False,
-        "cache": {"hit": False, "forced_refresh": bool(refresh),
-                  "ttl_seconds": _CELESTRAK_DIAGNOSTIC_TTL_SECONDS},
-    }
-
-    primary_http, raw = _probe_http(gp_url, headers, 256 * 1024)
-    result["primary"].update(primary_http)
-    if raw:
-        try:
-            decoded = raw.decode("utf-8-sig", errors="replace")
-            reader = csv.DictReader(io.StringIO(decoded))
-            result["primary"]["csv_header_valid"] = bool(
-                reader.fieldnames and "NORAD_CAT_ID" in
-                {str(name).strip().upper() for name in reader.fieldnames}
-            )
-            if not result["primary"]["csv_header_valid"]:
-                raise ValueError("HTTP response received, but CSV header does not contain NORAD_CAT_ID")
-            parsed = _parse_omm_csv(decoded, catalog_id)
-            result["primary"]["omm_record_valid"] = parsed.get("validation") == "passed"
-            result["primary"]["epoch_utc"] = parsed.get("epoch_utc")
-            result["primary"]["object_name"] = parsed.get("name")
-            result["status"] = "ok" if result["primary"]["omm_record_valid"] else "error"
-        except Exception as exc:
-            result["primary"]["error_kind"] = "validation_error"
-            result["primary"]["error"] = str(exc)[:240]
-
-    independent_http, _ = _probe_http(
-        "https://api.github.com/",
-        {"User-Agent": "DE-ORBIT/1.0 (read-only connectivity diagnostic)",
-         "Accept": "application/vnd.github+json"},
-        512,
-    )
-    result["independent_probe"]["http"] = independent_http
-    result["checked_at_utc"] = datetime.now(timezone.utc).isoformat()
-    _CELESTRAK_DIAGNOSTIC_CACHE = (time.time(), result)
-    return result
 
 def _parse_omm_payload(raw: str, catalog_id: int) -> dict:
     payload = json.loads(raw)
@@ -933,19 +752,9 @@ def _parse_omm_payload(raw: str, catalog_id: int) -> dict:
     raise ValueError(f"No valid OMM record for catalog ID {catalog_id}")
 
 
-def _parse_omm_csv(raw: str, catalog_id: int) -> dict:
-    """Parse CelesTrak CSV while retaining its original OMM field names and values."""
-    reader = csv.DictReader(io.StringIO(raw.lstrip("\ufeff")))
-    if not reader.fieldnames:
-        raise ValueError("CelesTrak CSV response has no header")
-    records = [{str(k).strip(): v for k, v in row.items() if k is not None}
-               for row in reader]
-    return _parse_omm_payload(json.dumps(records), catalog_id)
-
-
 @app.get("/api/v1/omm/{catalog_id}")
 def get_latest_omm(catalog_id: int):
-    """Fetch and validate OMM fields from CelesTrak CSV; use SupGP only if GP fails."""
+    """Fetch and validate the latest Space-Track GP OMM, then append an immutable snapshot."""
     if not 1 <= catalog_id <= 999999:
         raise HTTPException(status_code=422, detail="Catalog ID ต้องอยู่ในช่วง 1–999999")
     now = time.time()
@@ -953,62 +762,61 @@ def get_latest_omm(catalog_id: int):
     if cached and now - cached[0] < _TLE_CACHE_TTL_SECONDS:
         result = dict(cached[1])
         result["cache"] = {"hit": True, "age_seconds": round(now - cached[0]), "ttl_seconds": _TLE_CACHE_TTL_SECONDS}
-        # A cache hit must not create a duplicate history snapshot.
         return result
 
-    headers = {
-        "User-Agent": "Thai-Reentry-Predictor/5.2 (educational research tool)",
-        "Accept": "text/csv",
-    }
-    specs = [
-        ("CelesTrak GP OMM (CSV)", f"https://celestrak.org/NORAD/elements/gp.php?CATNR={catalog_id}&FORMAT=CSV",
-         "CelesTrak GP CSV/OMM"),
-        ("CelesTrak SupGP OMM (CSV)", f"https://celestrak.org/NORAD/elements/supplemental/sup-gp.php?CATNR={catalog_id}&FORMAT=CSV",
-         "CelesTrak supplemental; same provider, not an independent tracking network"),
-    ]
-    candidates, statuses = [], []
-    for source, url, relationship in specs:
-        started = time.monotonic()
+    # Restore the one-hour GP cache from the latest persisted snapshot after a Render restart.
+    cached_raw, _ = _supabase_request(
+        "GET",
+        f"omm_snapshots?select=captured_at_utc,raw_response&norad_id=eq.{catalog_id}"
+        "&order=captured_at_utc.desc&limit=1",
+    )
+    cached_rows = json.loads(cached_raw or "[]")
+    if cached_rows:
+        saved = cached_rows[0]
         try:
-            request = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(request, timeout=12) as response:
-                raw = response.read().decode("utf-8-sig", errors="replace")
-            item = _parse_omm_csv(raw, catalog_id)
-            item.update({"source": source, "source_url": url, "relationship": relationship,
-                         "latency_ms": round((time.monotonic() - started) * 1000)})
-            candidates.append(item)
-            statuses.append({"source": source, "status": "ok", "epoch_utc": item["epoch_utc"],
-                             "latency_ms": item["latency_ms"], "relationship": relationship})
-            # GP is the primary feed. Do not query the supplemental feed after success.
-            break
-        except urllib.error.HTTPError as exc:
-            statuses.append({"source": source, "status": "error", "error": f"HTTP {exc.code}",
-                             "latency_ms": round((time.monotonic() - started) * 1000),
-                             "relationship": relationship})
-            # Respect upstream rate-limit/server errors; do not immediately query it again.
-            if exc.code in (429, 500, 502, 503, 504):
-                break
-        except Exception as exc:
-            statuses.append({"source": source, "status": "error", "error": str(exc)[:240],
-                             "latency_ms": round((time.monotonic() - started) * 1000),
-                             "relationship": relationship})
+            captured_at = datetime.fromisoformat(str(saved["captured_at_utc"]).replace("Z", "+00:00"))
+            if captured_at.tzinfo is None:
+                captured_at = captured_at.replace(tzinfo=timezone.utc)
+            age_seconds = (datetime.now(timezone.utc) - captured_at.astimezone(timezone.utc)).total_seconds()
+            if (0 <= age_seconds < _TLE_CACHE_TTL_SECONDS
+                    and isinstance(saved.get("raw_response"), dict)
+                    and saved["raw_response"].get("source") == "Space-Track GP OMM (JSON)"):
+                result = dict(saved["raw_response"])
+                result["cache"] = {
+                    "hit": True,
+                    "age_seconds": round(age_seconds),
+                    "ttl_seconds": _TLE_CACHE_TTL_SECONDS,
+                    "persistent": True,
+                }
+                _OMM_SOURCE_CACHE[catalog_id] = (now, result)
+                return result
+        except (KeyError, TypeError, ValueError):
+            pass
 
-    if not candidates:
-        raise HTTPException(status_code=503, detail={
-            "message": f"ไม่พบ OMM ที่ผ่านการตรวจสอบสำหรับ Catalog ID {catalog_id}",
-            "format_requested": "CSV",
-            "sources_checked": statuses,
-        })
-    selected = candidates[0]
+    selected = _fetch_spacetrack_omm(catalog_id)
     result = {
-        "catalog_id": catalog_id, "norad_id": catalog_id, "format": "OMM",
-        "name": selected["name"], "epoch_utc": selected["epoch_utc"],
-        "omm_fields": selected["omm_fields"], "tle_export": selected["tle_export"],
-        "source": selected["source"], "source_url": selected["source_url"],
-        "selected_source": selected["source"], "selection_method": "validated_primary_feed",
-        "candidates": [{k: v for k, v in item.items() if k != "epoch_timestamp"} for item in candidates],
-        "sources_checked": statuses,
-        "source_independence_note": "GP and SupGP are both CelesTrak feeds, not independent tracking networks.",
+        "catalog_id": catalog_id,
+        "norad_id": catalog_id,
+        "format": "OMM",
+        "name": selected["name"],
+        "epoch_utc": selected["epoch_utc"],
+        "omm_fields": selected["omm_fields"],
+        "tle_export": selected["tle_export"],
+        "source": selected["source"],
+        "source_url": selected["source_url"],
+        "selected_source": selected["source"],
+        "selection_method": "validated_spacetrack_gp",
+        "candidates": [{
+            "source": selected["source"],
+            "epoch_utc": selected["epoch_utc"],
+            "validation": "passed",
+        }],
+        "sources_checked": [{
+            "source": selected["source"],
+            "status": "ok",
+            "epoch_utc": selected["epoch_utc"],
+        }],
+        "source_independence_note": "Single source configured: Space-Track GP.",
         "fetched_at_utc": datetime.now(timezone.utc).isoformat(),
         "cache": {"hit": False, "ttl_seconds": _TLE_CACHE_TTL_SECONDS},
     }

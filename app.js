@@ -62,60 +62,40 @@ function collectCatalogRecord(id,record){
 function loadCache(id){try{return JSON.parse(localStorage.getItem(CKEY(id)));}catch(e){return null;}}
 function saveCache(id,tle){try{localStorage.setItem(CKEY(id),JSON.stringify({t:Date.now(),tle:tle}));}catch(e){}}
 async function fetchTLE(id){
-  let tle=null;
   const apiBase=(localStorage.getItem('reentryApiBase')||'').trim().replace(/\/+$/,'');
-  if(Number(id)>99999&&!apiBase){
-    throw new Error('NORAD ID 6 หลักต้องเชื่อมต่อ Backend API เพื่อดึง OMM ก่อน กรุณาตั้งค่า Backend API URL ในแท็บ Cloud Simulation');
-  }
-  if(apiBase){
-    let tleCandidate=null;
-    try{
-      const response=await fetch(apiBase+'/api/v1/tle/'+encodeURIComponent(id),{headers:{'Accept':'application/json'}});
-      if(response.ok){
-        const data=await response.json();
-        if(Number(data.norad_id)===Number(id)&&validTLE(data.line1,data.line2,id)){
-          tleCandidate={name:data.name||('NORAD '+id),line1:data.line1,line2:data.line2,
-            epoch:parseTLEEpoch(data.line1),source:data.source||'Cloud multi-source TLE',source_url:data.source_url||''};
-        }
-      }
-    }catch(e){console.warn('Cloud multi-source TLE unavailable:',e.message);}
-    try{
-      const response=await fetch(apiBase+'/api/v1/omm/'+encodeURIComponent(id),{headers:{'Accept':'application/json'}});
-      if(response.ok){
-        const data=await response.json(),ex=data.tle_export;
-        if(Number(data.catalog_id)===Number(id)&&ex&&validTLE(ex.line1,ex.line2,id)){
-          const ommCandidate={name:data.name||('NORAD '+id),line1:ex.line1,line2:ex.line2,
-            epoch:parseTLEEpoch(ex.line1),source:data.source||'Cloud OMM',source_url:data.source_url||'',
-            omm_fields:data.omm_fields||null,format:'OMM+TLE'};
-          if(!tleCandidate||ommCandidate.epoch>tleCandidate.epoch)tleCandidate=ommCandidate;
-          else if(Math.abs(ommCandidate.epoch-tleCandidate.epoch)<1000){
-            tleCandidate.omm_fields=ommCandidate.omm_fields;tleCandidate.format='OMM+TLE';
-          }
-        }
-      }
-    }catch(e){console.warn('Cloud OMM feed unavailable:',e.message);}
-    if(tleCandidate){
-      collectCatalogRecord(id,tleCandidate);saveCache(id,tleCandidate);return tleCandidate;
-    }
-  }
+  if(!apiBase)throw new Error('DE-ORBIT ใช้ Space-Track เป็นแหล่งข้อมูลเดียว กรุณาตั้งค่า Backend API URL ก่อน');
+  let tleCandidate=null;
   try{
-    const t=await fetchText('https://celestrak.org/NORAD/elements/gp.php?CATNR='+id+'&FORMAT=tle',8000,
-      txt=>parseTLEBulk(txt,id).length>0||/No GP data/i.test(txt));
-    const a=parseTLEBulk(t,id);if(a.length)tle=a[a.length-1];
-  }catch(e){console.warn('Celestrak failed:',e.message);}
-  if(!tle){
-    try{
-      const r=await fetch('https://tle.ivanstanojevic.me/api/tle/'+id);
-      if(!r.ok)throw new Error('ไม่พบวัตถุรหัส '+id);
-      const j=await r.json();let l1,l2;
-      if(Array.isArray(j.tle)){l1=j.tle[0];l2=j.tle[1];}else if(j.tle){l1=j.tle.line1;l2=j.tle.line2;}else{l1=j.line1;l2=j.line2;}
-      if(!validTLE(l1,l2,id))throw new Error('รูปแบบข้อมูลผิด');
-      tle={name:j.name||('NORAD '+id),line1:l1,line2:l2,epoch:parseTLEEpoch(l1)};
-    }catch(e){throw new Error('ไม่สามารถดึงข้อมูล NORAD '+id+' ได้ (ไม่พบวัตถุ หรือเครือข่ายมีปัญหา)');}
+    const response=await fetch(apiBase+'/api/v1/tle/'+encodeURIComponent(id),{headers:{'Accept':'application/json'}});
+    if(response.ok){
+      const data=await response.json();
+      if(Number(data.norad_id)===Number(id)&&validTLE(data.line1,data.line2,id)){
+        tleCandidate={name:data.name||('NORAD '+id),line1:data.line1,line2:data.line2,
+          epoch:parseTLEEpoch(data.line1),source:data.source||'Space-Track GP OMM',source_url:data.source_url||''};
+      }
+    }
+  }catch(e){console.warn('Space-Track TLE export unavailable:',e.message);}
+  try{
+    const response=await fetch(apiBase+'/api/v1/omm/'+encodeURIComponent(id),{headers:{'Accept':'application/json'}});
+    if(response.ok){
+      const data=await response.json(),ex=data.tle_export;
+      if(Number(data.catalog_id)===Number(id)&&ex&&validTLE(ex.line1,ex.line2,id)){
+        const ommCandidate={name:data.name||('NORAD '+id),line1:ex.line1,line2:ex.line2,
+          epoch:parseTLEEpoch(ex.line1),source:data.source||'Space-Track GP OMM',source_url:data.source_url||'',
+          omm_fields:data.omm_fields||null,format:'OMM+TLE'};
+        if(!tleCandidate||ommCandidate.epoch>tleCandidate.epoch)tleCandidate=ommCandidate;
+        else if(Math.abs(ommCandidate.epoch-tleCandidate.epoch)<1000){
+          tleCandidate.omm_fields=ommCandidate.omm_fields;tleCandidate.format='OMM+TLE';
+        }
+      }
+    }
+  }catch(e){console.warn('Space-Track OMM unavailable:',e.message);}
+  if(tleCandidate){
+    collectCatalogRecord(id,tleCandidate);saveCache(id,tleCandidate);return tleCandidate;
   }
-  saveCache(id,tle);return tle;
+  throw new Error('ไม่พบ OMM/TLE ที่ผ่านการตรวจสอบจาก Space-Track สำหรับ NORAD '+id+' หรือยังไม่ได้ตั้งค่า Space-Track credentials บน Backend');
 }
-// ประวัติ "จริง" เท่านั้น: CelesTrak ให้ TLE ล่าสุดชุดเดียว จึงสะสมเก็บในเครื่องทีละครั้งที่เปิดแอป
+// ประวัติวงโคจรสะสมจากข้อมูล GP OMM ที่ดึงผ่าน Space-Track Backend
 async function fetchTLEHistory(id,days,ttl){
   const c=loadCache(id);let cur=null,offline=false;
   if(c&&c.tle&&Date.now()-c.t<ttl)cur=c.tle;
@@ -454,7 +434,7 @@ function render(p,res,weather){
   setText('tleAge',p.tleAge.toFixed(1)+' ชม.');
   setText('ensembleModels',p.models&&p.models.length?p.models.map(m=>m.name).join(', '):(p.method==='table'?'ตารางหยาบ':'-'));
   const real=res.history.length;
-  const src=res.source==='offline'?'📴 ออฟไลน์: แคช + ประวัติในเครื่อง ':'🌐 CelesTrak (ล่าสุด) + ประวัติสะสมในเครื่อง ';
+  const src=res.source==='offline'?'📴 ออฟไลน์: แคช + ประวัติในเครื่อง ':'🌐 Space-Track GP (ล่าสุด) + ประวัติสะสมในเครื่อง ';
   setText('dataSource',src+real+' ชุด'+(real<MIN_REAL_TLE?' (น้อยกว่า '+MIN_REAL_TLE+' → ใช้ค่าประมาณ)':''));
   renderLearning();
   setTimeout(()=>{
@@ -690,28 +670,13 @@ async function fetchCloudTLE(){
     if(!/^\d{1,6}$/.test(id)||Number(id)<1||Number(id)>999999)throw new Error('Catalog ID ต้องเป็นตัวเลข 1–999999');
     localStorage.setItem('reentryApiBase',base);
     btn.disabled=true;btn.classList.add('opacity-50');
-    setCloudTleInfo('กำลังดึง OMM/JSON จากหลายแหล่ง… หาก Render เพิ่งพักบริการ อาจใช้เวลาเริ่มระบบ 30–60 วินาที','text-yellow-300');
+    setCloudTleInfo('กำลังดึง GP OMM จาก Space-Track… หาก Render เพิ่งพักบริการ อาจใช้เวลาเริ่มระบบ 30–60 วินาที','text-yellow-300');
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),90000);
     let response;
     try{response=await fetch(base+'/api/v1/omm/'+encodeURIComponent(id),{method:'GET',headers:{'Accept':'application/json'},signal:controller.signal});}
     finally{clearTimeout(timer);}
     let data=await response.json().catch(()=>({}));
     if(!response.ok){
-      // Keep the existing workflow usable if OMM provider/export fails for a legacy 5-digit object.
-      if(Number(id)<=99999){
-        const fallback=await fetch(base+'/api/v1/tle/'+encodeURIComponent(id),{headers:{'Accept':'application/json'}});
-        const fd=await fallback.json().catch(()=>({}));
-        if(fallback.ok&&Number(fd.norad_id)===Number(id)&&validTLE(fd.line1,fd.line2,id)){
-          const fe=new Date(fd.epoch_utc||parseTLEEpoch(fd.line1)).getTime();
-          cloudTle={norad_id:Number(id),name:fd.name||('NORAD '+id),line1:fd.line1,line2:fd.line2,
-            omm_fields:null,format:'TLE fallback',epoch:fe,epoch_utc:fd.epoch_utc||new Date(fe).toISOString(),
-            source:fd.source||'Multi-source TLE fallback',source_url:fd.source_url||'',fetched_at_utc:fd.fetched_at_utc||new Date().toISOString()};
-          collectCatalogRecord(id,cloudTle);saveCache(id,cloudTle);
-          setCloudTleInfo('✓ '+cloudTle.name+' (#'+id+') · OMM endpoint ใช้งานไม่ได้ จึงใช้ TLE จาก Multi-source แทน · Epoch '+new Date(fe).toLocaleString('th-TH',{timeZone:'UTC'})+' UTC · ข้อมูลถูกบันทึกในประวัติเดิม','text-yellow-300');
-          if(status){status.textContent='รับ TLE สำรองแล้ว — บันทึกเข้าประวัติกลางและพร้อมจำลองบน Cloud';status.className='text-xs text-green-300';}
-          return;
-        }
-      }
       const detail=data.detail;
       const sourceErrors=detail&&typeof detail==='object'&&Array.isArray(detail.sources_checked)
         ? detail.sources_checked.map(x=>x.source+': '+(x.error||x.status)).join(' | '):'';
@@ -842,8 +807,7 @@ async function ommApi(path,options={}){
  try{
   response=await fetch(base+path,{...options,headers:{Accept:'application/json',...(options.headers||{})}});
  }catch(error){
-  const diagnosticUrl=base+'/api/v1/diagnostics/celestrak';
-  throw new Error('Browser ติดต่อ Backend ไม่สำเร็จ (อาจเป็น CORS, DNS, TLS หรือเครือข่าย) · ตรวจสอบโดยเปิด '+diagnosticUrl+' โดยตรง และ '+base+'/health');
+  throw new Error('Browser ติดต่อ Backend ไม่สำเร็จ (อาจเป็น CORS, DNS, TLS หรือเครือข่าย) · ตรวจสอบ '+base+'/health และการตั้งค่า Space-Track credentials ใน Render');
  }
  const data=await response.json().catch(()=>({}));
  if(!response.ok){const d=data.detail;throw new Error((d&&typeof d==='object'?d.message: d)||('Backend HTTP '+response.status));}
@@ -853,8 +817,8 @@ function ommInitDatabase(){
  const main=document.querySelector('main');if(!main)return;
  main.innerHTML=[
  '<section class="omm-panel"><div class="omm-heading"><div><h2>OMM CATALOG DATABASE</h2><p>ฐานข้อมูลวัตถุวงโคจรและประวัติชุดข้อมูล OMM บน Cloud</p></div><span id="ommDbStatus">กำลังเชื่อมต่อ…</span></div>',
- '<div class="omm-controls"><label>Backend API URL<input id="ommApiBase" type="url" placeholder="https://your-backend.onrender.com"></label><label>NORAD Catalog ID<input id="ommNewId" type="number" min="1" max="999999" step="1" placeholder="เช่น 101526"></label><button onclick="addOmmObject()">เพิ่มวัตถุ</button><button onclick="runOmmDiagnostics()">ตรวจสอบ CelesTrak ใหม่</button><button onclick="refreshAll(true)">อัปเดตทั้งหมด</button></div>',
- '<p class="omm-note">Backend จะดึง OMM และบันทึก Snapshot ลง Supabase ทุกครั้งที่ดึงข้อมูลใหม่ · รองรับ Catalog ID 1–999999</p></section>',
+ '<div class="omm-controls"><label>Backend API URL<input id="ommApiBase" type="url" placeholder="https://your-backend.onrender.com"></label><label>NORAD Catalog ID<input id="ommNewId" type="number" min="1" max="999999" step="1" placeholder="เช่น 101526"></label><button onclick="addOmmObject()">เพิ่มวัตถุ</button><button onclick="refreshAll(true)">อัปเดตทั้งหมด</button></div>',
+ '<p class="omm-note">Backend ดึง GP OMM จาก Space-Track แหล่งเดียวและบันทึก Snapshot ลง Supabase · จำกัดการดึงต่อวัตถุอย่างน้อย 1 ชั่วโมง และเว้นคำขอ 12 วินาที · รองรับ Catalog ID 1–999999</p></section>',
  '<section class="omm-panel"><div class="omm-heading"><div><h3>CATALOG WATCHLIST</h3><p>รายการวัตถุที่บันทึกในฐานข้อมูลกลาง</p></div><span id="ommObjectCount">0 objects</span></div><div class="omm-table-wrap"><table class="omm-table"><thead><tr><th>NORAD ID</th><th>Object</th><th>Snapshots</th><th>Latest Epoch (UTC)</th><th>Last captured (UTC)</th><th>Source</th><th></th></tr></thead><tbody id="ommObjectRows"></tbody></table></div></section>',
  '<section class="omm-panel"><div class="omm-heading"><div><h3 id="ommSelectedTitle">OBJECT HISTORY</h3><p id="ommSelectedSub">เลือกวัตถุจากตารางด้านบนเพื่อดูประวัติ</p></div><div class="omm-actions"><button onclick="refreshOmmObject(selectedOmmId,true)">ดึง OMM ล่าสุด</button><button onclick="exportOmmHistory()">ส่งออก JSON ทั้งหมด</button></div></div>',
  '<div class="omm-stats"><div><small>Snapshots</small><strong id="ommStatCount">-</strong></div><div><small>Latest Mean Motion</small><strong id="ommStatMotion">-</strong></div><div><small>Latest Inclination</small><strong id="ommStatInc">-</strong></div><div><small>Latest Eccentricity</small><strong id="ommStatEcc">-</strong></div></div>',
@@ -951,21 +915,6 @@ async function refreshAll(force=false){
   await loadOmmCatalog();
   const s=document.getElementById('ommDbStatus');if(s)s.textContent='อัปเดตเสร็จ · '+new Date().toLocaleString('th-TH');
  }finally{ommBusy=false;}
-}
-async function runOmmDiagnostics(){
- const status=document.getElementById('ommDbStatus');
- try{
-  if(status)status.textContent='กำลังตรวจสอบการเชื่อมต่อ CelesTrak…';
-  const result=await ommApi('/api/v1/diagnostics/celestrak?refresh=1');
-  const p=result.primary||{};
-  const phases=result.phases||{},ind=result.independent_probe||{};
-  const phaseLabel=x=>x?.status==='ok'?'ผ่าน':x?.status==='error'?'ไม่ผ่าน':'ไม่ได้ตรวจ';
-  const summary='CelesTrak DNS '+phaseLabel(phases.dns)+' · TCP '+phaseLabel(phases.tcp)+' · TLS '+phaseLabel(phases.tls)+
-   ' · HTTP '+(p.http_status??p.error_kind??'-')+' · GitHub '+phaseLabel(ind.phases?.tls)+'/'+(ind.http?.http_status??ind.http?.error_kind??'-');
-  if(status)status.textContent=summary+' · ตรวจใหม่ไม่ใช้แคช · ไม่มีการบันทึก Snapshot';
- }catch(error){
-  if(status)status.textContent=error.message;
- }
 }
 function addOmmObject(){
  const input=document.getElementById('ommNewId'),id=String(input.value||'').trim();

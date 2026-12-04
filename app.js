@@ -807,8 +807,7 @@ async function ommApi(path,options={}){
  try{
   response=await fetch(base+path,{...options,headers:{Accept:'application/json',...(options.headers||{})}});
  }catch(error){
-  const diagnosticUrl=base+'/api/v1/diagnostics/celestrak';
-  throw new Error('Browser ติดต่อ Backend ไม่สำเร็จ (อาจเป็น CORS, DNS, TLS หรือเครือข่าย) · ตรวจสอบโดยเปิด '+diagnosticUrl+' โดยตรง และ '+base+'/health');
+  throw new Error('Browser ติดต่อ Backend ไม่สำเร็จ (อาจเป็น CORS, DNS, TLS หรือเครือข่าย) · ตรวจสอบ '+base+'/health และการตั้งค่า Space-Track credentials ใน Render');
  }
  const data=await response.json().catch(()=>({}));
  if(!response.ok){const d=data.detail;throw new Error((d&&typeof d==='object'?d.message: d)||('Backend HTTP '+response.status));}

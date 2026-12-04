@@ -793,7 +793,8 @@ window.removeFromWatch=removeFromWatch;
 
 // ===== DE-ORBIT OMM DATABASE MODE =====
 const OMM_PAGE_SIZE=100;
-let ommObjects=[],selectedOmmId='',ommBusy=false,ommHistoryCache={};
+const OMM_CHART_PAGE_SIZE=500;
+let ommObjects=[],selectedOmmId='',ommBusy=false,ommHistoryCache={},ommChartCache={},ommCharts={};
 function ommEscape(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function ommValue(f,...keys){for(const k of keys){const u=k.toUpperCase(),l=k.toLowerCase();if(f&&f[k]!=null&&f[k]!=='')return f[k];if(f&&f[u]!=null&&f[u]!=='')return f[u];if(f&&f[l]!=null&&f[l]!=='')return f[l];}return null;}
 function ommNum(f,...keys){const v=ommValue(f,...keys);if(v===null)return null;const n=Number(v);return Number.isFinite(n)?n:null;}
@@ -821,6 +822,7 @@ function ommInitDatabase(){
  '<section class="omm-panel"><div class="omm-heading"><div><h3>CATALOG WATCHLIST</h3><p>รายการวัตถุที่บันทึกในฐานข้อมูลกลาง</p></div><span id="ommObjectCount">0 objects</span></div><div class="omm-table-wrap"><table class="omm-table"><thead><tr><th>NORAD ID</th><th>Object</th><th>Snapshots</th><th>Latest Epoch (UTC)</th><th>Last captured (UTC)</th><th>Source</th><th></th></tr></thead><tbody id="ommObjectRows"></tbody></table></div></section>',
  '<section class="omm-panel"><div class="omm-heading"><div><h3 id="ommSelectedTitle">OBJECT HISTORY</h3><p id="ommSelectedSub">เลือกวัตถุจากตารางด้านบนเพื่อดูประวัติ</p></div><div class="omm-actions"><button onclick="refreshOmmObject(selectedOmmId,true)">ดึง OMM ล่าสุด</button><button onclick="exportOmmHistory()">ส่งออก JSON ทั้งหมด</button></div></div>',
  '<div class="omm-stats"><div><small>Snapshots</small><strong id="ommStatCount">-</strong></div><div><small>Latest Mean Motion</small><strong id="ommStatMotion">-</strong></div><div><small>Latest Inclination</small><strong id="ommStatInc">-</strong></div><div><small>Latest Eccentricity</small><strong id="ommStatEcc">-</strong></div></div>',
+ '<section class="omm-panel" style="margin:0 0 14px;padding:14px"><div class="omm-heading"><div><h3>📈 กราฟองค์ประกอบวงโคจร</h3><p>แสดงการเปลี่ยนแปลงตาม Epoch จากประวัติ OMM ทุก Snapshot ของวัตถุที่เลือก</p></div><span id="ommChartStatus" class="omm-note">กำลังรอข้อมูล</span></div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px"><div style="height:230px"><canvas id="ommAltitudeChart"></canvas></div><div style="height:230px"><canvas id="ommInclinationChart"></canvas></div><div style="height:230px"><canvas id="ommEccentricityChart"></canvas></div><div style="height:230px"><canvas id="ommMeanMotionChart"></canvas></div><div style="height:230px"><canvas id="ommRaanChart"></canvas></div><div style="height:230px"><canvas id="ommBstarChart"></canvas></div></div></section>',
  '<div class="omm-table-wrap"><table class="omm-table"><thead><tr><th>Captured UTC</th><th>Epoch UTC</th><th>Mean Motion</th><th>Eccentricity</th><th>Inclination</th><th>RAAN</th><th>Arg. Pericenter</th><th>Mean Anomaly</th><th>B*</th><th>Source</th><th></th></tr></thead><tbody id="ommHistoryRows"></tbody></table></div>',
  '<div class="omm-actions" style="margin-top:12px"><button id="ommOlderBtn" onclick="loadOlderOmmHistory()">โหลดประวัติเก่ากว่า</button><span id="ommPageInfo" class="omm-note"></span></div>',
  '<details class="omm-raw"><summary>ดูข้อมูล OMM ดิบของ Snapshot ที่เลือก</summary><pre id="ommRawJson">ยังไม่ได้เลือก Snapshot</pre></details></section>',
@@ -873,7 +875,60 @@ async function loadOmmHistory(id,append=false){
   const items=append?current.items.concat(data.items||[]):(data.items||[]);
   ommHistoryCache[id]={items,total:data.total||0,offset:offset+(data.items||[]).length,has_more:!!data.has_more};
   renderOmmDatabase();
+  if(!append)await loadOmmChartHistory(id);
  }catch(e){setText('ommDbStatus',e.message);}
+}
+async function loadOmmChartHistory(id){
+ if(!id)return;
+ try{
+  let offset=0,all=[],hasMore=true;
+  while(hasMore){
+   const page=await ommApi('/api/v1/omm/'+id+'/history?limit='+OMM_CHART_PAGE_SIZE+'&offset='+offset);
+   const batch=page.items||[];
+   all=all.concat(batch);
+   offset+=batch.length;
+   hasMore=!!page.has_more&&batch.length>0;
+  }
+  ommChartCache[id]=all;
+  if(id===selectedOmmId)renderOmmCharts(id);
+ }catch(e){
+  if(id===selectedOmmId)setText('ommChartStatus','โหลดข้อมูลกราฟไม่สำเร็จ: '+e.message);
+ }
+}
+function renderOmmCharts(id){
+ if(typeof Chart==='undefined'){setText('ommChartStatus','ไม่พบ Chart.js');return;}
+ const snapshots=(ommChartCache[id]||[]).slice().sort((a,b)=>new Date(a.epoch_utc)-new Date(b.epoch_utc));
+ const points=snapshots.map(x=>{
+  const f=x.omm_fields||{},mm=ommNum(f,'MEAN_MOTION'),ecc=ommNum(f,'ECCENTRICITY');
+  let perigee=null,apogee=null;
+  if(mm>0&&ecc!=null&&ecc>=0&&ecc<1){
+   const n=mm*2*Math.PI/86400,a=Math.cbrt(398600.4418/(n*n));
+   perigee=a*(1-ecc)-6378.137;apogee=a*(1+ecc)-6378.137;
+  }
+  return{label:new Date(x.epoch_utc).toLocaleString('th-TH',{day:'numeric',month:'short',year:'2-digit'}),perigee,apogee,
+   inclination:ommNum(f,'INCLINATION'),eccentricity:ecc,meanMotion:mm,raan:ommNum(f,'RA_OF_ASC_NODE','RAAN'),bstar:ommNum(f,'BSTAR')};
+ });
+ const baseOptions={responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},
+  plugins:{legend:{labels:{color:'#cbd5e1',boxWidth:12}},tooltip:{callbacks:{label:c=>c.dataset.label+': '+(Number.isFinite(c.parsed.y)?c.parsed.y.toPrecision(7):'ไม่มีข้อมูล')}}},
+  scales:{x:{ticks:{color:'#94a3b8',maxRotation:45},grid:{color:'rgba(148,163,184,.12)'}},
+   y:{ticks:{color:'#94a3b8'},grid:{color:'rgba(148,163,184,.12)'}}}};
+ const specs=[
+  {id:'ommAltitudeChart',title:'Perigee / Apogee altitude (km)',sets:[{label:'Perigee',key:'perigee',color:'#38bdf8'},{label:'Apogee',key:'apogee',color:'#a78bfa'}]},
+  {id:'ommInclinationChart',title:'Inclination (deg)',sets:[{label:'Inclination',key:'inclination',color:'#34d399'}]},
+  {id:'ommEccentricityChart',title:'Eccentricity',sets:[{label:'Eccentricity',key:'eccentricity',color:'#fbbf24'}]},
+  {id:'ommMeanMotionChart',title:'Mean Motion (rev/day)',sets:[{label:'Mean Motion',key:'meanMotion',color:'#fb923c'}]},
+  {id:'ommRaanChart',title:'RAAN (deg)',sets:[{label:'RAAN',key:'raan',color:'#f472b6'}]},
+  {id:'ommBstarChart',title:'BSTAR',sets:[{label:'BSTAR',key:'bstar',color:'#c084fc'}]}
+ ];
+ for(const spec of specs){
+  const canvas=document.getElementById(spec.id);if(!canvas)continue;
+  if(ommCharts[spec.id])ommCharts[spec.id].destroy();
+  ommCharts[spec.id]=new Chart(canvas.getContext('2d'),{type:'line',
+   data:{labels:points.map(p=>p.label),datasets:spec.sets.map(set=>({label:set.label,data:points.map(p=>p[set.key]),borderColor:set.color,backgroundColor:set.color+'22',tension:.2,fill:false,spanGaps:false,pointRadius:points.length<30?3:0,borderWidth:2}))},
+   options:{...baseOptions,plugins:{...baseOptions.plugins,title:{display:true,text:spec.title,color:'#e2e8f0',font:{size:12,weight:'600'}},tooltip:baseOptions.plugins.tooltip}}
+  });
+ }
+ setText('ommChartStatus',snapshots.length+' Snapshots · แสดง '+points.length+' จุด');
 }
 async function loadOlderOmmHistory(){if(selectedOmmId)await loadOmmHistory(selectedOmmId,true);}
 function renderOmmHistory(){
@@ -900,10 +955,21 @@ async function refreshOmmObject(id,force=false,deferCatalog=false){
  if(!id)return;
  const status=document.getElementById('ommDbStatus');
  try{
-  if(status)status.textContent='กำลังดึง OMM ของ NORAD '+id+'…';
-  await ommApi('/api/v1/omm/'+encodeURIComponent(id),{method:'GET'});
-  if(deferCatalog){await loadOmmHistory(id,false);}else{await loadOmmCatalog();}
-  if(status)status.textContent='บันทึก Snapshot ของ NORAD '+id+' ลง Cloud แล้ว';
+  if(status)status.textContent='กำลังตรวจสอบ OMM ของ NORAD '+id+'…';
+  const result=await ommApi('/api/v1/omm/'+encodeURIComponent(id),{method:'GET'});
+  if(deferCatalog){
+   if(String(id)===selectedOmmId)await loadOmmHistory(id,false);
+   else{
+    const latest=await ommApi('/api/v1/omm/'+id+'/history?limit=1&offset=0');
+    ommHistoryCache[id]={items:latest.items||[],total:latest.total||0,offset:(latest.items||[]).length,has_more:(latest.total||0)>1};
+    renderOmmDatabase();
+   }
+  }else{await loadOmmCatalog();}
+  if(status){
+   if(result.snapshot_status==='cached')status.textContent='NORAD '+id+' · ใช้ข้อมูลในแคช ยังไม่ตรวจแหล่งข้อมูลรอบใหม่';
+   else if(result.snapshot_saved)status.textContent='NORAD '+id+' · พบข้อมูลเปลี่ยนแปลง บันทึก Snapshot ใหม่แล้ว';
+   else status.textContent='NORAD '+id+' · ข้อมูลไม่เปลี่ยน ไม่บันทึก Snapshot ซ้ำ';
+  }
  }catch(e){if(status)status.textContent=e.message;}
 }
 async function refreshAll(force=false){
@@ -912,7 +978,7 @@ async function refreshAll(force=false){
   const ids=ommObjects.slice();
   for(const id of ids)await refreshOmmObject(id,true,true);
   await loadOmmCatalog();
-  const s=document.getElementById('ommDbStatus');if(s)s.textContent='อัปเดตเสร็จ · '+new Date().toLocaleString('th-TH');
+  const s=document.getElementById('ommDbStatus');if(s)s.textContent='ตรวจสอบครบ '+ids.length+' วัตถุ · '+new Date().toLocaleString('th-TH')+' · บันทึกเฉพาะข้อมูลที่เปลี่ยน';
  }finally{ommBusy=false;}
 }
 function addOmmObject(){

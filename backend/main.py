@@ -10,6 +10,8 @@ import json
 import csv
 import io
 import os
+import socket
+import ssl
 import urllib.error
 import urllib.request
 import time
@@ -673,6 +675,109 @@ def get_latest_tle(norad_id: int):
 
 # OMM catalog feed: accepts five- and six-digit catalog IDs and preserves full OMM fields.
 _OMM_SOURCE_CACHE: dict[int, tuple[float, dict]] = {}
+_CELESTRAK_DIAGNOSTIC_CACHE: tuple[float, dict] | None = None
+_CELESTRAK_DIAGNOSTIC_TTL_SECONDS = 900
+
+
+def _network_error_kind(exc: Exception) -> str:
+    """Classify transport failures without exposing credentials or environment values."""
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(reason, socket.gaierror):
+        return "dns"
+    if isinstance(reason, (TimeoutError, socket.timeout)):
+        return "timeout"
+    if isinstance(reason, ValueError):
+        return "validation_error"
+    if isinstance(reason, ssl.SSLError):
+        return "tls"
+    if isinstance(reason, ConnectionRefusedError):
+        return "connection_refused"
+    if isinstance(reason, (ConnectionResetError, BrokenPipeError)):
+        return "connection_reset"
+    return "network_error"
+
+
+@app.get("/api/v1/diagnostics/celestrak")
+def diagnose_celestrak():
+    """One-shot, read-only GP CSV connectivity check. Never stores a snapshot."""
+    global _CELESTRAK_DIAGNOSTIC_CACHE
+    now = time.time()
+    if _CELESTRAK_DIAGNOSTIC_CACHE and now - _CELESTRAK_DIAGNOSTIC_CACHE[0] < _CELESTRAK_DIAGNOSTIC_TTL_SECONDS:
+        cached = dict(_CELESTRAK_DIAGNOSTIC_CACHE[1])
+        cached["cache"] = {
+            "hit": True,
+            "age_seconds": round(now - _CELESTRAK_DIAGNOSTIC_CACHE[0]),
+            "ttl_seconds": _CELESTRAK_DIAGNOSTIC_TTL_SECONDS,
+        }
+        return cached
+
+    catalog_id = 25544
+    gp_url = f"https://celestrak.org/NORAD/elements/gp.php?CATNR={catalog_id}&FORMAT=CSV"
+    supgp_url = f"https://celestrak.org/NORAD/elements/supplemental/sup-gp.php?CATNR={catalog_id}&FORMAT=CSV"
+    headers = {
+        "User-Agent": "DE-ORBIT/1.0 (read-only connectivity diagnostic)",
+        "Accept": "text/csv",
+        "Accept-Encoding": "identity",
+    }
+    started = time.monotonic()
+    result = {
+        "diagnostic": "celestrak_gp_csv",
+        "checked_at_utc": datetime.now(timezone.utc).isoformat(),
+        "catalog_id_tested": catalog_id,
+        "status": "error",
+        "primary": {
+            "source": "CelesTrak GP OMM (CSV)",
+            "url": gp_url,
+            "latency_ms": None,
+            "http_status": None,
+            "content_type": None,
+            "csv_header_valid": False,
+            "omm_record_valid": False,
+        },
+        "supplemental": {
+            "source": "CelesTrak SupGP OMM (CSV)",
+            "url": supgp_url,
+            "tested": False,
+            "note": "Not requested by this diagnostic. CelesTrak GP and SupGP are the same provider, not independent networks.",
+        },
+        "cors": {
+            "configured": True,
+            "mode": "wildcard" if os.getenv("ALLOWED_ORIGINS", "*").strip() == "*" else "allowlist",
+            "allow_credentials": False,
+            "configured_origins": [x.strip() for x in os.getenv("ALLOWED_ORIGINS", "*").split(",") if x.strip()],
+        },
+        "snapshot_written": False,
+        "cache": {"hit": False, "ttl_seconds": _CELESTRAK_DIAGNOSTIC_TTL_SECONDS},
+    }
+    try:
+        request = urllib.request.Request(gp_url, headers=headers)
+        with urllib.request.urlopen(request, timeout=10) as response:
+            raw = response.read(256 * 1024).decode("utf-8-sig", errors="replace")
+            result["primary"]["http_status"] = response.status
+            result["primary"]["content_type"] = response.headers.get("Content-Type")
+        result["primary"]["latency_ms"] = round((time.monotonic() - started) * 1000)
+        reader = csv.DictReader(io.StringIO(raw))
+        result["primary"]["csv_header_valid"] = bool(reader.fieldnames and "NORAD_CAT_ID" in
+            {str(name).strip().upper() for name in reader.fieldnames})
+        if not result["primary"]["csv_header_valid"]:
+            raise ValueError("HTTP 200 received, but CSV header does not contain NORAD_CAT_ID")
+        parsed = _parse_omm_csv(raw, catalog_id)
+        result["primary"]["omm_record_valid"] = parsed.get("validation") == "passed"
+        result["primary"]["epoch_utc"] = parsed.get("epoch_utc")
+        result["primary"]["object_name"] = parsed.get("name")
+        result["status"] = "ok"
+    except urllib.error.HTTPError as exc:
+        result["primary"]["http_status"] = exc.code
+        result["primary"]["latency_ms"] = round((time.monotonic() - started) * 1000)
+        result["primary"]["error_kind"] = "http_error"
+        result["primary"]["error"] = f"HTTP {exc.code}"
+        result["primary"]["response_excerpt"] = exc.read(400).decode("utf-8", errors="replace")
+    except Exception as exc:
+        result["primary"]["latency_ms"] = round((time.monotonic() - started) * 1000)
+        result["primary"]["error_kind"] = _network_error_kind(exc)
+        result["primary"]["error"] = str(exc)[:300]
+    _CELESTRAK_DIAGNOSTIC_CACHE = (now, result)
+    return result
 
 
 def _parse_omm_payload(raw: str, catalog_id: int) -> dict:
@@ -758,9 +863,9 @@ def get_latest_omm(catalog_id: int):
         "Accept": "text/csv",
     }
     specs = [
-        ("CelesTrak GP OMM (CSV)", f"https://celestrak.org/NORAD/elements/gp.php?CATNR={catalog_id}&FORMAT=csv",
+        ("CelesTrak GP OMM (CSV)", f"https://celestrak.org/NORAD/elements/gp.php?CATNR={catalog_id}&FORMAT=CSV",
          "CelesTrak GP CSV/OMM"),
-        ("CelesTrak SupGP OMM (CSV)", f"https://celestrak.org/NORAD/elements/supplemental/sup-gp.php?CATNR={catalog_id}&FORMAT=csv",
+        ("CelesTrak SupGP OMM (CSV)", f"https://celestrak.org/NORAD/elements/supplemental/sup-gp.php?CATNR={catalog_id}&FORMAT=CSV",
          "CelesTrak supplemental; same provider, not an independent tracking network"),
     ]
     candidates, statuses = [], []

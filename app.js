@@ -838,7 +838,13 @@ function ommApiBase(){return(document.getElementById('ommApiBase')?.value||local
 async function ommApi(path,options={}){
  const base=ommApiBase();if(!base)throw new Error('กรุณากรอก Backend API URL ก่อน');
  localStorage.setItem('reentryApiBase',base);
- const response=await fetch(base+path,{...options,headers:{Accept:'application/json',...(options.headers||{})}});
+ let response;
+ try{
+  response=await fetch(base+path,{...options,headers:{Accept:'application/json',...(options.headers||{})}});
+ }catch(error){
+  const diagnosticUrl=base+'/api/v1/diagnostics/celestrak';
+  throw new Error('Browser ติดต่อ Backend ไม่สำเร็จ (อาจเป็น CORS, DNS, TLS หรือเครือข่าย) · ตรวจสอบโดยเปิด '+diagnosticUrl+' โดยตรง และ '+base+'/health');
+ }
  const data=await response.json().catch(()=>({}));
  if(!response.ok){const d=data.detail;throw new Error((d&&typeof d==='object'?d.message: d)||('Backend HTTP '+response.status));}
  return data;
@@ -847,7 +853,7 @@ function ommInitDatabase(){
  const main=document.querySelector('main');if(!main)return;
  main.innerHTML=[
  '<section class="omm-panel"><div class="omm-heading"><div><h2>OMM CATALOG DATABASE</h2><p>ฐานข้อมูลวัตถุวงโคจรและประวัติชุดข้อมูล OMM บน Cloud</p></div><span id="ommDbStatus">กำลังเชื่อมต่อ…</span></div>',
- '<div class="omm-controls"><label>Backend API URL<input id="ommApiBase" type="url" placeholder="https://your-backend.onrender.com"></label><label>NORAD Catalog ID<input id="ommNewId" type="number" min="1" max="999999" step="1" placeholder="เช่น 101526"></label><button onclick="addOmmObject()">เพิ่มวัตถุ</button><button onclick="refreshAll(true)">อัปเดตทั้งหมด</button></div>',
+ '<div class="omm-controls"><label>Backend API URL<input id="ommApiBase" type="url" placeholder="https://your-backend.onrender.com"></label><label>NORAD Catalog ID<input id="ommNewId" type="number" min="1" max="999999" step="1" placeholder="เช่น 101526"></label><button onclick="addOmmObject()">เพิ่มวัตถุ</button><button onclick="runOmmDiagnostics()">ตรวจสอบ CelesTrak</button><button onclick="refreshAll(true)">อัปเดตทั้งหมด</button></div>',
  '<p class="omm-note">Backend จะดึง OMM และบันทึก Snapshot ลง Supabase ทุกครั้งที่ดึงข้อมูลใหม่ · รองรับ Catalog ID 1–999999</p></section>',
  '<section class="omm-panel"><div class="omm-heading"><div><h3>CATALOG WATCHLIST</h3><p>รายการวัตถุที่บันทึกในฐานข้อมูลกลาง</p></div><span id="ommObjectCount">0 objects</span></div><div class="omm-table-wrap"><table class="omm-table"><thead><tr><th>NORAD ID</th><th>Object</th><th>Snapshots</th><th>Latest Epoch (UTC)</th><th>Last captured (UTC)</th><th>Source</th><th></th></tr></thead><tbody id="ommObjectRows"></tbody></table></div></section>',
  '<section class="omm-panel"><div class="omm-heading"><div><h3 id="ommSelectedTitle">OBJECT HISTORY</h3><p id="ommSelectedSub">เลือกวัตถุจากตารางด้านบนเพื่อดูประวัติ</p></div><div class="omm-actions"><button onclick="refreshOmmObject(selectedOmmId,true)">ดึง OMM ล่าสุด</button><button onclick="exportOmmHistory()">ส่งออก JSON ทั้งหมด</button></div></div>',
@@ -945,6 +951,20 @@ async function refreshAll(force=false){
   await loadOmmCatalog();
   const s=document.getElementById('ommDbStatus');if(s)s.textContent='อัปเดตเสร็จ · '+new Date().toLocaleString('th-TH');
  }finally{ommBusy=false;}
+}
+async function runOmmDiagnostics(){
+ const status=document.getElementById('ommDbStatus');
+ try{
+  if(status)status.textContent='กำลังตรวจสอบการเชื่อมต่อ CelesTrak…';
+  const result=await ommApi('/api/v1/diagnostics/celestrak');
+  const p=result.primary||{};
+  const summary=result.status==='ok'
+   ? 'CelesTrak GP CSV ใช้งานได้ · HTTP '+p.http_status+' · '+p.latency_ms+' ms · OMM ผ่านการตรวจสอบ'
+   : 'CelesTrak ตรวจสอบไม่ผ่าน · '+(p.error_kind||'error')+' · '+(p.error||'ไม่ทราบสาเหตุ')+' · HTTP '+(p.http_status??'-');
+  if(status)status.textContent=summary+' · ไม่มีการบันทึก Snapshot';
+ }catch(error){
+  if(status)status.textContent=error.message;
+ }
 }
 function addOmmObject(){
  const input=document.getElementById('ommNewId'),id=String(input.value||'').trim();

@@ -20,12 +20,35 @@ body{background:linear-gradient(135deg,#0c1445 0%,#1a1a2e 50%,#16213e 100%);min-
 .pulse{animation:pulse 2s infinite}
 @keyframes pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.08);opacity:.8}}
 .tab-active{background:linear-gradient(90deg,#3b82f6,#8b5cf6)}
+
+body{background:#0b1220!important;color:#e5edf8}
+.glass{background:#111c2e!important;border:1px solid #26364d!important;backdrop-filter:none!important}
+header{background:#101b2c!important;border-bottom:1px solid #2a3b52}
+header>div{max-width:88rem!important}
+main{max-width:88rem!important;margin:0 auto}
+#map{height:420px}
+.tab-active{background:#1d4ed8!important}
+.tab-btn{border:1px solid #334155}
+#watchlist{overflow-x:auto}
+#watchlist table{width:100%;min-width:760px;border-collapse:collapse}
+#watchlist th{background:#17263b;color:#9fb5d1;font-weight:500;text-align:left;white-space:nowrap}
+#watchlist td,#watchlist th{padding:11px 12px;border-bottom:1px solid #26364d;font-size:12px}
+#watchlist tbody tr{cursor:pointer;transition:background .15s}
+#watchlist tbody tr:hover{background:#1b2c43}
+#watchlist tbody tr.selected{background:#19365b}
+#watchlist .db-remove{color:#f87171;background:#2a1d2a;border:1px solid #633545;border-radius:6px;padding:4px 8px}
+#tab-records table{min-width:760px;border-collapse:collapse}
+#tab-records thead{background:#17263b}
+#tab-records tbody tr:hover{background:#1b2c43}
+input,select{border:1px solid #334155!important}
+@media(min-width:768px){main{padding:28px!important}#tab-records .glass{padding:24px}#tab-decay{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}#tab-decay section{margin:0}#tab-decay section:last-child{grid-column:1/-1}}
+
 </style>
 </head>
 <body class="text-white">
 
 <header class="bg-gradient-to-r from-blue-900 to-indigo-900 p-4 sticky top-0 z-50 shadow-xl">
-  <div class="flex items-center justify-between max-w-md mx-auto">
+  <div class="flex items-center justify-between max-w-7xl mx-auto">
     <div class="flex items-center space-x-3">
       <div class="w-12 h-12 bg-blue-500 rounded-full flex items-center justify-center pulse text-2xl">🛰️</div>
       <div>
@@ -48,7 +71,7 @@ body{background:linear-gradient(135deg,#0c1445 0%,#1a1a2e 50%,#16213e 100%);min-
     </div>
   </section>
 
-  <section class="glass rounded-xl p-5 bg-gradient-to-br from-green-900/40 to-blue-900/40">
+  <section id="orbitOverview" class="glass rounded-xl p-5 bg-gradient-to-br from-green-900/40 to-blue-900/40">
     <div class="flex items-center justify-between mb-4">
       <h2 class="text-lg font-bold text-green-400">📡 สถานะวงโคจรและการสลายตัว</h2>
       <span id="confidenceBadge" class="text-xs px-2 py-1 rounded-full bg-gray-600" title="คะแนนคุณภาพข้อมูลแบบฮิวริสติก ไม่ใช่ความน่าจะเป็น">-</span>
@@ -75,7 +98,7 @@ body{background:linear-gradient(135deg,#0c1445 0%,#1a1a2e 50%,#16213e 100%);min-
     <p class="text-sm">🌍 แนวผ่านวงโคจร: <span id="impactZone" class="font-semibold">-</span></p>
   </section>
 
-  <section class="glass rounded-xl p-4">
+  <section id="learningOverview" class="glass rounded-xl p-4">
     <div class="flex items-center justify-between mb-2">
       <h3 class="font-semibold">📈 สถิติความแม่นยำ</h3>
       <span id="learningStatus" class="text-xs text-purple-400">-</span>
@@ -90,14 +113,14 @@ body{background:linear-gradient(135deg,#0c1445 0%,#1a1a2e 50%,#16213e 100%);min-
   </section>
 
   <div class="flex space-x-2 overflow-x-auto pb-1">
-    <button onclick="showTab('map',this)" class="tab-btn tab-active px-4 py-2 rounded-lg text-sm whitespace-nowrap">🗺️ แผนที่</button>
-    <button onclick="showTab('decay',this)" class="tab-btn glass px-4 py-2 rounded-lg text-sm whitespace-nowrap">📉 กราฟการสลายตัว</button><button onclick="showTab('records',this)" class="tab-btn glass px-4 py-2 rounded-lg text-sm whitespace-nowrap">🗃️ ข้อมูล/วงโคจร</button>
+    <button onclick="showTab('map',this)" class="tab-btn glass px-4 py-2 rounded-lg text-sm whitespace-nowrap">🗺️ แผนที่</button>
+    <button onclick="showTab('decay',this)" class="tab-btn glass px-4 py-2 rounded-lg text-sm whitespace-nowrap">📉 กราฟการสลายตัว</button><button onclick="showTab('records',this)" class="tab-btn tab-active px-4 py-2 rounded-lg text-sm whitespace-nowrap">🗃️ ประวัติ TLE</button>
     <button onclick="showTab('details',this)" class="tab-btn glass px-4 py-2 rounded-lg text-sm whitespace-nowrap">📊 รายละเอียด</button>
     <button onclick="showTab('learning',this)" class="tab-btn glass px-4 py-2 rounded-lg text-sm whitespace-nowrap">📈 บันทึกผลจริง</button>
     <button onclick="showTab('simulation',this)" class="tab-btn glass px-4 py-2 rounded-lg text-sm whitespace-nowrap">🚀 จำลอง Re-entry</button>
   </div>
 
-  <div id="tab-map" class="tab-content">
+  <div id="tab-map" class="tab-content hidden">
     <section class="glass rounded-xl p-4">
       <h3 class="font-semibold mb-3">🗺️ เส้นทางการโคจร</h3>
       <div id="map"></div>
@@ -125,10 +148,10 @@ body{background:linear-gradient(135deg,#0c1445 0%,#1a1a2e 50%,#16213e 100%);min-
     </section>
   </div>
 
-  <div id="tab-records" class="tab-content hidden">
+  <div id="tab-records" class="tab-content">
     <section class="glass rounded-xl p-4 space-y-3">
-      <h3 class="font-semibold">🗃️ คลังข้อมูลวงโคจร</h3>
-      <p class="text-xs text-gray-400">ประวัติ TLE/OMM ที่เว็บเก็บสะสมในอุปกรณ์นี้ แยกตาม NORAD ID</p>
+      <h3 class="font-semibold">ตารางประวัติข้อมูลวงโคจร</h3>
+      <p class="text-xs text-gray-400">ข้อมูล TLE/OMM ที่สะสมในอุปกรณ์นี้ของวัตถุที่เลือก เรียงตาม Epoch ล่าสุดก่อน</p>
       <div class="grid grid-cols-2 gap-2">
         <button onclick="exportOrbitData('json')" class="bg-blue-600 rounded-lg py-2 text-sm">ส่งออก JSON</button>
         <button onclick="exportOrbitData('csv')" class="bg-indigo-600 rounded-lg py-2 text-sm">ส่งออก CSV</button>

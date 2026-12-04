@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import math
 import json
+import csv
+import io
 import os
 import urllib.error
 import urllib.request
@@ -728,9 +730,19 @@ def _parse_omm_payload(raw: str, catalog_id: int) -> dict:
     raise ValueError(f"No valid OMM record for catalog ID {catalog_id}")
 
 
+def _parse_omm_csv(raw: str, catalog_id: int) -> dict:
+    """Parse CelesTrak CSV while retaining its original OMM field names and values."""
+    reader = csv.DictReader(io.StringIO(raw.lstrip("\\ufeff")))
+    if not reader.fieldnames:
+        raise ValueError("CelesTrak CSV response has no header")
+    records = [{str(k).strip(): v for k, v in row.items() if k is not None}
+               for row in reader]
+    return _parse_omm_payload(json.dumps(records), catalog_id)
+
+
 @app.get("/api/v1/omm/{catalog_id}")
 def get_latest_omm(catalog_id: int):
-    """Fetch CelesTrak GP/SupGP OMM JSON and select the newest valid Epoch."""
+    """Fetch and validate OMM fields from CelesTrak CSV; use SupGP only if GP fails."""
     if not 1 <= catalog_id <= 999999:
         raise HTTPException(status_code=422, detail="Catalog ID ต้องอยู่ในช่วง 1–999999")
     now = time.time()
@@ -738,14 +750,17 @@ def get_latest_omm(catalog_id: int):
     if cached and now - cached[0] < _TLE_CACHE_TTL_SECONDS:
         result = dict(cached[1])
         result["cache"] = {"hit": True, "age_seconds": round(now - cached[0]), "ttl_seconds": _TLE_CACHE_TTL_SECONDS}
-        _persist_omm_snapshot(result)
+        # A cache hit must not create a duplicate history snapshot.
         return result
 
-    headers = {"User-Agent": "Thai-Reentry-Predictor/5.2 (educational research tool)"}
+    headers = {
+        "User-Agent": "Thai-Reentry-Predictor/5.2 (educational research tool)",
+        "Accept": "text/csv",
+    }
     specs = [
-        ("CelesTrak GP OMM", f"https://celestrak.org/NORAD/elements/gp.php?CATNR={catalog_id}&FORMAT=json",
-         "CelesTrak GP JSON/OMM"),
-        ("CelesTrak SupGP OMM", f"https://celestrak.org/NORAD/elements/supplemental/sup-gp.php?CATNR={catalog_id}&FORMAT=json",
+        ("CelesTrak GP OMM (CSV)", f"https://celestrak.org/NORAD/elements/gp.php?CATNR={catalog_id}&FORMAT=csv",
+         "CelesTrak GP CSV/OMM"),
+        ("CelesTrak SupGP OMM (CSV)", f"https://celestrak.org/NORAD/elements/supplemental/sup-gp.php?CATNR={catalog_id}&FORMAT=csv",
          "CelesTrak supplemental; same provider, not an independent tracking network"),
     ]
     candidates, statuses = [], []
@@ -753,18 +768,23 @@ def get_latest_omm(catalog_id: int):
         started = time.monotonic()
         try:
             request = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(request, timeout=8) as response:
-                raw = response.read().decode("utf-8", errors="replace")
-            item = _parse_omm_payload(raw, catalog_id)
+            with urllib.request.urlopen(request, timeout=12) as response:
+                raw = response.read().decode("utf-8-sig", errors="replace")
+            item = _parse_omm_csv(raw, catalog_id)
             item.update({"source": source, "source_url": url, "relationship": relationship,
                          "latency_ms": round((time.monotonic() - started) * 1000)})
             candidates.append(item)
             statuses.append({"source": source, "status": "ok", "epoch_utc": item["epoch_utc"],
                              "latency_ms": item["latency_ms"], "relationship": relationship})
+            # GP is the primary feed. Do not query the supplemental feed after success.
+            break
         except urllib.error.HTTPError as exc:
             statuses.append({"source": source, "status": "error", "error": f"HTTP {exc.code}",
                              "latency_ms": round((time.monotonic() - started) * 1000),
                              "relationship": relationship})
+            # Respect upstream rate-limit/server errors; do not immediately query it again.
+            if exc.code in (429, 500, 502, 503, 504):
+                break
         except Exception as exc:
             statuses.append({"source": source, "status": "error", "error": str(exc)[:240],
                              "latency_ms": round((time.monotonic() - started) * 1000),
@@ -773,16 +793,16 @@ def get_latest_omm(catalog_id: int):
     if not candidates:
         raise HTTPException(status_code=503, detail={
             "message": f"ไม่พบ OMM ที่ผ่านการตรวจสอบสำหรับ Catalog ID {catalog_id}",
+            "format_requested": "CSV",
             "sources_checked": statuses,
         })
-    candidates.sort(key=lambda x: x["epoch_timestamp"], reverse=True)
     selected = candidates[0]
     result = {
         "catalog_id": catalog_id, "norad_id": catalog_id, "format": "OMM",
         "name": selected["name"], "epoch_utc": selected["epoch_utc"],
         "omm_fields": selected["omm_fields"], "tle_export": selected["tle_export"],
         "source": selected["source"], "source_url": selected["source_url"],
-        "selected_source": selected["source"], "selection_method": "newest_valid_epoch",
+        "selected_source": selected["source"], "selection_method": "validated_primary_feed",
         "candidates": [{k: v for k, v in item.items() if k != "epoch_timestamp"} for item in candidates],
         "sources_checked": statuses,
         "source_independence_note": "GP and SupGP are both CelesTrak feeds, not independent tracking networks.",

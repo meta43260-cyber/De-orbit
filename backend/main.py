@@ -106,6 +106,150 @@ def _supabase_request(method: str, path: str, payload=None, prefer: str = "retur
 
 _OMM_SNAPSHOT_LOCK = threading.RLock()
 
+_REENTRY_STATUS_LOCK = threading.RLock()
+_REENTRY_SATCAT_TTL_SECONDS = 24 * 60 * 60
+_REENTRY_TIP_TTL_SECONDS = 60 * 60
+
+
+def _parse_utc_timestamp(value):
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def _reentry_status_response(row: dict, cache_hit: bool = False) -> dict:
+    return {
+        "norad_id": row["norad_id"],
+        "object_name": row.get("object_name") or f"NORAD {row['norad_id']}",
+        "reentry_confirmed": bool(row.get("reentry_confirmed")),
+        "decay_date": row.get("decay_date"),
+        "confirmation_source": row.get("confirmation_source"),
+        "satcat_record": row.get("satcat_record"),
+        "latest_tip": row.get("latest_tip"),
+        "checked_at_utc": row.get("checked_at_utc"),
+        "tip_checked_at_utc": row.get("tip_checked_at_utc"),
+        "cache_hit": cache_hit,
+    }
+
+
+def _get_saved_reentry_status(catalog_id: int):
+    raw, _ = _supabase_request(
+        "GET",
+        f"reentry_status?select=*&norad_id=eq.{catalog_id}&limit=1",
+    )
+    rows = json.loads(raw or "[]")
+    return rows[0] if rows else None
+
+
+def _upsert_reentry_status(row: dict):
+    _supabase_request(
+        "POST",
+        "reentry_status?on_conflict=norad_id",
+        row,
+        "resolution=merge-duplicates,return=minimal",
+    )
+
+
+def _fetch_latest_tip(catalog_id: int):
+    path = (
+        "basicspacedata/query/class/tip/NORAD_CAT_ID/"
+        + str(catalog_id)
+        + "/orderby/MSG_EPOCH%20desc/limit/1/format/json"
+    )
+    raw = _spacetrack_get(path)
+    try:
+        records = json.loads(raw or "[]")
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=503, detail="Space-Track ส่ง TIP ในรูปแบบ JSON ที่ไม่ถูกต้อง") from exc
+    if not isinstance(records, list):
+        raise HTTPException(status_code=503, detail="รูปแบบข้อมูล TIP จาก Space-Track ไม่ถูกต้อง")
+    return records[0] if records else None
+
+
+def _fetch_satcat_record(catalog_id: int):
+    path = (
+        "basicspacedata/query/class/satcat/NORAD_CAT_ID/"
+        + str(catalog_id)
+        + "/format/json"
+    )
+    raw = _spacetrack_get(path)
+    try:
+        records = json.loads(raw or "[]")
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=503, detail="Space-Track ส่ง SATCAT ในรูปแบบ JSON ที่ไม่ถูกต้อง") from exc
+    if not isinstance(records, list):
+        raise HTTPException(status_code=503, detail="รูปแบบข้อมูล SATCAT จาก Space-Track ไม่ถูกต้อง")
+    return records[0] if records else None
+
+
+@app.get("/api/v1/reentry/{catalog_id}")
+def get_reentry_status(catalog_id: int):
+    """Return confirmed SATCAT decay status and persist only the latest TIP message."""
+    if not 1 <= catalog_id <= 999999:
+        raise HTTPException(status_code=422, detail="Catalog ID ต้องอยู่ในช่วง 1–999999")
+
+    # Serialize checks to avoid duplicate SATCAT/TIP requests and respect Space-Track limits.
+    with _REENTRY_STATUS_LOCK:
+        now = datetime.now(timezone.utc)
+        saved = _get_saved_reentry_status(catalog_id)
+        checked_at = _parse_utc_timestamp(saved.get("checked_at_utc")) if saved else None
+        satcat_fresh = bool(checked_at and 0 <= (now - checked_at).total_seconds() < _REENTRY_SATCAT_TTL_SECONDS)
+
+        if saved and satcat_fresh and not saved.get("reentry_confirmed"):
+            return _reentry_status_response(saved, cache_hit=True)
+
+        if saved and saved.get("reentry_confirmed"):
+            tip_checked_at = _parse_utc_timestamp(saved.get("tip_checked_at_utc"))
+            tip_fresh = bool(tip_checked_at and 0 <= (now - tip_checked_at).total_seconds() < _REENTRY_TIP_TTL_SECONDS)
+            if satcat_fresh and tip_fresh:
+                return _reentry_status_response(saved, cache_hit=True)
+
+        if satcat_fresh and saved and saved.get("reentry_confirmed"):
+            satcat_record = saved.get("satcat_record") or {}
+            decay_date = saved.get("decay_date")
+            object_name = saved.get("object_name") or satcat_record.get("SATNAME") or f"NORAD {catalog_id}"
+        else:
+            satcat_record = _fetch_satcat_record(catalog_id) or {}
+            decay_value = str(satcat_record.get("DECAY") or "").strip()
+            try:
+                decay_date = datetime.strptime(decay_value, "%Y-%m-%d").date().isoformat() if decay_value else None
+            except ValueError:
+                decay_date = None
+            object_name = str(satcat_record.get("SATNAME") or satcat_record.get("OBJECT_NAME") or f"NORAD {catalog_id}").strip()
+
+        confirmed = bool(decay_date)
+        latest_tip = saved.get("latest_tip") if saved and confirmed else None
+        tip_checked_at_utc = saved.get("tip_checked_at_utc") if saved and confirmed else None
+
+        if confirmed:
+            tip_checked_at = _parse_utc_timestamp(tip_checked_at_utc)
+            tip_fresh = bool(tip_checked_at and 0 <= (now - tip_checked_at).total_seconds() < _REENTRY_TIP_TTL_SECONDS)
+            if not tip_fresh:
+                latest_tip = _fetch_latest_tip(catalog_id)
+                tip_checked_at_utc = now.isoformat()
+
+        row = {
+            "norad_id": catalog_id,
+            "object_name": object_name,
+            "reentry_confirmed": confirmed,
+            "decay_date": decay_date,
+            "confirmation_source": "Space-Track SATCAT" if confirmed else None,
+            "satcat_record": satcat_record or None,
+            "latest_tip": latest_tip,
+            "checked_at_utc": now.isoformat(),
+            "tip_checked_at_utc": tip_checked_at_utc,
+            "updated_at_utc": now.isoformat(),
+        }
+        _upsert_reentry_status(row)
+        return _reentry_status_response(row, cache_hit=False)
+
+
 
 def _persist_omm_snapshot(result: dict) -> bool:
     """Update catalog last-seen time, but append a snapshot only when OMM data changed."""

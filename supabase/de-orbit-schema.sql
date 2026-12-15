@@ -30,3 +30,24 @@ alter table public.satellite_catalog enable row level security;
 alter table public.omm_snapshots enable row level security;
 
 -- No anon/authenticated policies are intentionally created.
+
+
+-- Latest confirmed re-entry state plus the latest TIP message only.
+-- One row per NORAD ID; unconfirmed checks are cached without storing TIP history.
+create table if not exists public.reentry_status (
+  norad_id bigint primary key references public.satellite_catalog(norad_id) on delete cascade,
+  object_name text not null,
+  reentry_confirmed boolean not null default false,
+  decay_date date,
+  confirmation_source text,
+  satcat_record jsonb,
+  latest_tip jsonb,
+  checked_at_utc timestamptz not null default now(),
+  tip_checked_at_utc timestamptz,
+  updated_at_utc timestamptz not null default now()
+);
+
+create index if not exists reentry_status_confirmed_idx
+  on public.reentry_status (reentry_confirmed, decay_date desc);
+
+alter table public.reentry_status enable row level security;

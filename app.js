@@ -956,29 +956,31 @@ function showOmmSnapshot(snapshotId){
 function renderOmmReentryStatus(data){
  const target=document.getElementById('ommReentryResult');if(!target)return;
  if(!data){target.textContent='ยังไม่มีข้อมูล';return;}
- const tip=data.latest_tip||null;
- const date=data.decay_date||'-';
- if(!data.reentry_confirmed){
-  target.innerHTML='<div style="color:#fbbf24;font-weight:600">ยังไม่พบหลักฐานยืนยัน Re-entry ใน SATCAT</div><p style="margin-top:5px">ยังไม่บันทึก TIP ลงฐานข้อมูล · ตรวจสอบล่าสุด '+ommEscape(data.checked_at_utc||'-')+'</p>';
-  return;
- }
- const cells=[
-  ['Confirmed Decay Date (SATCAT)',date],
-  ['TIP ID',tip?.ID??'-'],
-  ['TIP Message Epoch',tip?.MSG_EPOCH??'-'],
-  ['Predicted Decay Epoch',tip?.DECAY_EPOCH??'-'],
+ const confirmed=!!data.reentry_confirmed;
+ const tip=confirmed?(data.latest_tip||null):(data.latest_prediction||null);
+ const record=data.decay_record||data.satcat_record||null;
+ const cells=confirmed?[
+  ['Decay Epoch (Space-Track decay)',data.decay_date||record?.DECAY_EPOCH||record?.DECAY||'-'],
+  ['Decay Message Epoch',record?.MSG_EPOCH??'-'],
+  ['Source',data.confirmation_source||'Space-Track class/decay'],
+  ['Latest TIP Message Epoch',tip?.MSG_EPOCH??'-'],
+  ['TIP Predicted Decay Epoch',tip?.DECAY_EPOCH??'-'],
   ['Prediction Window',tip?.WINDOW!=null?tip.WINDOW+' นาที':'-'],
   ['Predicted Latitude',tip?.LAT!=null?tip.LAT+'°':'-'],
-  ['Predicted Longitude',tip?.LON!=null?tip.LON+'°':'-'],
-  ['Direction',tip?.DIRECTION??'-'],
-  ['Inclination',tip?.INCL!=null?tip.INCL+'°':'-'],
-  ['Next Report',tip?.NEXT_REPORT!=null?tip.NEXT_REPORT+' นาที':'-']
+  ['Predicted Longitude',tip?.LON!=null?tip.LON+'°':'-']
+ ]:[
+  ['TIP Message Epoch',tip?.MSG_EPOCH??'-'],
+  ['Predicted Decay Epoch',tip?.DECAY_EPOCH??'-'],
+  ['RCS',tip?.RCS??'-'],
+  ['Source',tip?.SOURCE||'TIP_msg'],
+  ['Type','Prediction']
  ];
- target.innerHTML='<div style="color:#34d399;font-weight:700;margin-bottom:8px">ยืนยัน Re-entry แล้ว · '+ommEscape(data.object_name||('NORAD '+data.norad_id))+'</div>'+
+ target.innerHTML='<div style="color:'+(confirmed?'#34d399':'#fbbf24')+';font-weight:700;margin-bottom:8px">'+
+  (confirmed?'ยืนยัน Re-entry แล้ว · Historical':'ยังเป็นการคาดการณ์ · Prediction')+' · '+ommEscape(data.object_name||('NORAD '+data.norad_id))+'</div>'+
   '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px">'+
   cells.map(c=>'<div style="background:#0b1728;border:1px solid #26364d;border-radius:8px;padding:9px"><small style="display:block;color:#94a3b8">'+ommEscape(c[0])+'</small><strong style="display:block;overflow-wrap:anywhere">'+ommEscape(c[1])+'</strong></div>').join('')+
-  '</div><p style="margin-top:8px">แหล่งยืนยัน: '+ommEscape(data.confirmation_source||'Space-Track SATCAT')+' · ตรวจสอบล่าสุด '+ommEscape(data.checked_at_utc||'-')+
-  (tip?' · TIP ล่าสุดที่จัดเก็บ '+ommEscape(data.tip_checked_at_utc||'-'):' · ไม่พบ TIP ที่เผยแพร่')+'</p>';
+  '</div><p style="margin-top:8px">แหล่งข้อมูล: Space-Track class/'+(confirmed?'decay':'tip')+' · ตรวจสอบล่าสุด '+ommEscape(data.checked_at_utc||'-')+
+  (confirmed?(tip?' · TIP ล่าสุดจัดเก็บ '+ommEscape(data.tip_checked_at_utc||'-'):' · ไม่มี TIP ล่าสุด'):' · ยังไม่บันทึกเป็น Re-entry ที่ยืนยันแล้ว')+'</p>';
 }
 async function checkOmmReentry(){
  const id=selectedOmmId;if(!id)return;

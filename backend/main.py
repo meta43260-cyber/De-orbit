@@ -247,6 +247,19 @@ def get_reentry_status(catalog_id: int):
                 latest_tip = _fetch_latest_tip(catalog_id)
                 tip_checked_at_utc = now.isoformat()
 
+        # Ensure the catalog parent row exists before writing reentry_status.
+        # This endpoint must also work for NORAD IDs that have never had OMM imported.
+        _supabase_request(
+            "POST",
+            "satellite_catalog?on_conflict=norad_id",
+            {
+                "norad_id": catalog_id,
+                "object_name": object_name,
+                "last_seen_at": now.isoformat(),
+            },
+            "resolution=merge-duplicates,return=minimal",
+        )
+
         row = {
             "norad_id": catalog_id,
             "object_name": object_name,

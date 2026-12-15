@@ -203,7 +203,7 @@ def get_reentry_status(catalog_id: int, force: bool = False):
         # A cache hit is valid only when the TIP payload itself is present (or a
         # successful empty TIP lookup was recorded). Never return an empty payload
         # merely because the timestamp is fresh after an older buggy deployment.
-        if saved and status_fresh and tip_fresh and not force:
+        if saved and status_fresh and tip_fresh and saved_tip is not None and not force:
             return _reentry_status_response(saved, cache_hit=True)
 
         # Fetch the authoritative historical confirmation and the latest prediction
@@ -211,7 +211,7 @@ def get_reentry_status(catalog_id: int, force: bool = False):
         decay_records = _fetch_reentry_class("decay", catalog_id, 1)
         decay_record = decay_records[0] if decay_records else None
 
-        if force or not tip_fresh or (saved is not None and saved_tip is None and not tip_checked_at):
+        if force or not tip_fresh or saved_tip is None:
             tip_records = _fetch_reentry_class("tip", catalog_id, 1)
             latest_prediction = tip_records[0] if tip_records else None
             tip_checked_now = now.isoformat()

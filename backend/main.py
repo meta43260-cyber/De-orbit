@@ -124,14 +124,19 @@ def _parse_utc_timestamp(value):
 
 
 def _reentry_status_response(row: dict, cache_hit: bool = False) -> dict:
+    latest_prediction = row.get("latest_tip")
+    confirmed = bool(row.get("reentry_confirmed"))
     return {
         "norad_id": row["norad_id"],
         "object_name": row.get("object_name") or f"NORAD {row['norad_id']}",
-        "reentry_confirmed": bool(row.get("reentry_confirmed")),
+        "reentry_confirmed": confirmed,
         "decay_date": row.get("decay_date"),
         "confirmation_source": row.get("confirmation_source"),
         "satcat_record": row.get("satcat_record"),
-        "latest_tip": row.get("latest_tip"),
+        "latest_tip": latest_prediction,
+        "latest_prediction": latest_prediction,
+        "decay_record": row.get("satcat_record") if confirmed else None,
+        "reentry_type": "Historical" if confirmed else ("Prediction" if latest_prediction else "No record"),
         "checked_at_utc": row.get("checked_at_utc"),
         "tip_checked_at_utc": row.get("tip_checked_at_utc"),
         "cache_hit": cache_hit,
@@ -193,22 +198,26 @@ def get_reentry_status(catalog_id: int, force: bool = False):
         status_fresh = bool(checked_at and 0 <= (now - checked_at).total_seconds() < _REENTRY_SATCAT_TTL_SECONDS)
         tip_checked_at = _parse_utc_timestamp(saved.get("tip_checked_at_utc")) if saved else None
         tip_fresh = bool(tip_checked_at and 0 <= (now - tip_checked_at).total_seconds() < _REENTRY_TIP_TTL_SECONDS)
+        saved_tip = saved.get("latest_tip") if saved else None
 
+        # A cache hit is valid only when the TIP payload itself is present (or a
+        # successful empty TIP lookup was recorded). Never return an empty payload
+        # merely because the timestamp is fresh after an older buggy deployment.
         if saved and status_fresh and tip_fresh and not force:
             return _reentry_status_response(saved, cache_hit=True)
 
-        # Space-Track class/decay is the sole source of confirmed historical re-entry.
+        # Fetch the authoritative historical confirmation and the latest prediction
+        # independently. A TIP miss must never erase an existing confirmed decay.
         decay_records = _fetch_reentry_class("decay", catalog_id, 1)
         decay_record = decay_records[0] if decay_records else None
 
-        # TIP is queried independently and remains a prediction unless decay exists.
-        latest_tip = saved.get("latest_tip") if saved else None
-        latest_prediction = None
-        if not tip_fresh or force:
+        if force or not tip_fresh or (saved is not None and saved_tip is None and not tip_checked_at):
             tip_records = _fetch_reentry_class("tip", catalog_id, 1)
             latest_prediction = tip_records[0] if tip_records else None
+            tip_checked_now = now.isoformat()
         else:
-            latest_prediction = None
+            latest_prediction = saved_tip
+            tip_checked_now = (saved or {}).get("tip_checked_at_utc") or now.isoformat()
 
         was_confirmed = bool(saved and saved.get("reentry_confirmed"))
         confirmed = bool(decay_record) or was_confirmed
@@ -220,23 +229,18 @@ def get_reentry_status(catalog_id: int, force: bool = False):
                           or (saved or {}).get("decay_date"))
             confirmation_source = "Space-Track class/decay (decay_msg)"
             confirmation_record = decay_record
-            # Once decay is confirmed, preserve the latest TIP separately as supporting context.
-            latest_tip = latest_prediction
         elif was_confirmed:
             object_name = saved.get("object_name") or f"NORAD {catalog_id}"
             decay_date = saved.get("decay_date")
             confirmation_source = saved.get("confirmation_source") or "Space-Track class/decay"
             confirmation_record = saved.get("satcat_record")
-            latest_tip = saved.get("latest_tip")
         else:
             object_name = str((latest_prediction or {}).get("SATNAME")
                               or (saved or {}).get("object_name") or f"NORAD {catalog_id}").strip()
             decay_date = None
             confirmation_source = None
             confirmation_record = None
-            latest_tip = None
 
-        # Ensure the catalog parent row exists before writing reentry_status.
         _supabase_request(
             "POST",
             "satellite_catalog?on_conflict=norad_id",
@@ -251,18 +255,15 @@ def get_reentry_status(catalog_id: int, force: bool = False):
             "decay_date": decay_date,
             "confirmation_source": confirmation_source,
             "satcat_record": confirmation_record,
-            "latest_tip": latest_tip if confirmed else None,
+            # Store TIP for confirmed and unconfirmed objects alike; this is the
+            # existing JSON column, so no Supabase migration is required.
+            "latest_tip": latest_prediction,
             "checked_at_utc": now.isoformat(),
-            "tip_checked_at_utc": now.isoformat() if (not tip_fresh or force) else (saved or {}).get("tip_checked_at_utc"),
+            "tip_checked_at_utc": tip_checked_now,
             "updated_at_utc": now.isoformat(),
         }
         _upsert_reentry_status(row)
-        result = _reentry_status_response(row, cache_hit=False)
-        result["latest_prediction"] = latest_prediction
-        result["decay_record"] = decay_record
-        result["reentry_type"] = "Historical" if confirmed else ("Prediction" if latest_prediction else "No record")
-        return result
-
+        return _reentry_status_response(row, cache_hit=False)
 
 
 def _persist_omm_snapshot(result: dict) -> bool:

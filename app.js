@@ -837,7 +837,7 @@ async function loadOmmCatalog(){
  try{
   if(status)status.textContent='กำลังโหลด Catalog จาก Cloud…';
   const data=await ommApi('/api/v1/omm-catalog');
-  ommObjects=(data.items||[]).map(x=>String(x.norad_id));
+  ommObjects=(data.items||[]).map(x=>String(x.norad_id)).sort((a,b)=>Number(a)-Number(b));
   if(!selectedOmmId||!ommObjects.includes(selectedOmmId))selectedOmmId=ommObjects[0]||'';
   const summaries=await Promise.all(ommObjects.map(async id=>{
    try{const h=await ommApi('/api/v1/omm/'+id+'/history?limit=1&offset=0');return{id,total:h.total||0,latest:h.items?.[0]||null};}

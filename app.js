@@ -822,6 +822,7 @@ function ommInitDatabase(){
  '<section class="omm-panel"><div class="omm-heading"><div><h3>CATALOG WATCHLIST</h3><p>รายการวัตถุที่บันทึกในฐานข้อมูลกลาง</p></div><span id="ommObjectCount">0 objects</span></div><div class="omm-table-wrap"><table class="omm-table"><thead><tr><th>NORAD ID</th><th>Object</th><th>Snapshots</th><th>Latest Epoch (UTC)</th><th>Last captured (UTC)</th><th>Source</th><th></th></tr></thead><tbody id="ommObjectRows"></tbody></table></div></section>',
  '<section class="omm-panel"><div class="omm-heading"><div><h3 id="ommSelectedTitle">OBJECT HISTORY</h3><p id="ommSelectedSub">เลือกวัตถุจากตารางด้านบนเพื่อดูประวัติ</p></div><div class="omm-actions"><button onclick="refreshOmmObject(selectedOmmId,true)">ดึง OMM ล่าสุด</button><button onclick="exportOmmHistory()">ส่งออก JSON ทั้งหมด</button></div></div>',
  '<div class="omm-stats"><div><small>Snapshots</small><strong id="ommStatCount">-</strong></div><div><small>Latest Mean Motion</small><strong id="ommStatMotion">-</strong></div><div><small>Latest Inclination</small><strong id="ommStatInc">-</strong></div><div><small>Latest Eccentricity</small><strong id="ommStatEcc">-</strong></div></div>',
+ '<section class="omm-panel" style="margin:0 0 14px;padding:14px"><div class="omm-heading"><div><h3>RE-ENTRY CONFIRMATION</h3><p>ยืนยันสถานะจาก Space-Track SATCAT และเก็บ TIP ฉบับล่าสุดเพียงรายการเดียวเมื่อพบวัน Decay</p></div><button id="ommReentryCheckBtn" onclick="checkOmmReentry()">ตรวจสอบ Re-entry</button></div><div id="ommReentryResult" class="omm-note">ยังไม่ได้ตรวจสอบสถานะ Re-entry ของวัตถุนี้</div></section>',
  '<section class="omm-panel" style="margin:0 0 14px;padding:14px"><div class="omm-heading"><div><h3>📈 กราฟองค์ประกอบวงโคจร</h3><p>แสดงการเปลี่ยนแปลงตาม Epoch จากประวัติ OMM ทุก Snapshot ของวัตถุที่เลือก</p></div><span id="ommChartStatus" class="omm-note">กำลังรอข้อมูล</span></div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px"><div style="height:230px"><canvas id="ommAltitudeChart"></canvas></div><div style="height:230px"><canvas id="ommInclinationChart"></canvas></div><div style="height:230px"><canvas id="ommEccentricityChart"></canvas></div><div style="height:230px"><canvas id="ommMeanMotionChart"></canvas></div><div style="height:230px"><canvas id="ommRaanChart"></canvas></div><div style="height:230px"><canvas id="ommBstarChart"></canvas></div></div><p class="omm-note">Perigee/Apogee คำนวณโดยประมาณจาก Mean Motion และ Eccentricity ไม่ใช่ค่าความสูงจากการวัดโดยตรง · กราฟอื่นแสดงค่าจาก OMM ตาม Epoch</p></section>',
  '<div class="omm-table-wrap"><table class="omm-table"><thead><tr><th>Captured UTC</th><th>Epoch UTC</th><th>Mean Motion</th><th>Eccentricity</th><th>Inclination</th><th>RAAN</th><th>Arg. Pericenter</th><th>Mean Anomaly</th><th>B*</th><th>Source</th><th></th></tr></thead><tbody id="ommHistoryRows"></tbody></table></div>',
  '<div class="omm-actions" style="margin-top:12px"><button id="ommOlderBtn" onclick="loadOlderOmmHistory()">โหลดประวัติเก่ากว่า</button><span id="ommPageInfo" class="omm-note"></span></div>',
@@ -951,6 +952,46 @@ function showOmmSnapshot(snapshotId){
  const all=ommHistoryCache[selectedOmmId]?.items||[],s=all.find(x=>String(x.id)===String(snapshotId));
  setText('ommRawJson',s?JSON.stringify(s.raw_response,null,2):'ไม่พบ Snapshot ในหน้าที่โหลด');
 }
+
+function renderOmmReentryStatus(data){
+ const target=document.getElementById('ommReentryResult');if(!target)return;
+ if(!data){target.textContent='ยังไม่มีข้อมูล';return;}
+ const tip=data.latest_tip||null;
+ const date=data.decay_date||'-';
+ if(!data.reentry_confirmed){
+  target.innerHTML='<div style="color:#fbbf24;font-weight:600">ยังไม่พบหลักฐานยืนยัน Re-entry ใน SATCAT</div><p style="margin-top:5px">ยังไม่บันทึก TIP ลงฐานข้อมูล · ตรวจสอบล่าสุด '+ommEscape(data.checked_at_utc||'-')+'</p>';
+  return;
+ }
+ const cells=[
+  ['Confirmed Decay Date (SATCAT)',date],
+  ['TIP ID',tip?.ID??'-'],
+  ['TIP Message Epoch',tip?.MSG_EPOCH??'-'],
+  ['Predicted Decay Epoch',tip?.DECAY_EPOCH??'-'],
+  ['Prediction Window',tip?.WINDOW!=null?tip.WINDOW+' นาที':'-'],
+  ['Predicted Latitude',tip?.LAT!=null?tip.LAT+'°':'-'],
+  ['Predicted Longitude',tip?.LON!=null?tip.LON+'°':'-'],
+  ['Direction',tip?.DIRECTION??'-'],
+  ['Inclination',tip?.INCL!=null?tip.INCL+'°':'-'],
+  ['Next Report',tip?.NEXT_REPORT!=null?tip.NEXT_REPORT+' นาที':'-']
+ ];
+ target.innerHTML='<div style="color:#34d399;font-weight:700;margin-bottom:8px">ยืนยัน Re-entry แล้ว · '+ommEscape(data.object_name||('NORAD '+data.norad_id))+'</div>'+
+  '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px">'+
+  cells.map(c=>'<div style="background:#0b1728;border:1px solid #26364d;border-radius:8px;padding:9px"><small style="display:block;color:#94a3b8">'+ommEscape(c[0])+'</small><strong style="display:block;overflow-wrap:anywhere">'+ommEscape(c[1])+'</strong></div>').join('')+
+  '</div><p style="margin-top:8px">แหล่งยืนยัน: '+ommEscape(data.confirmation_source||'Space-Track SATCAT')+' · ตรวจสอบล่าสุด '+ommEscape(data.checked_at_utc||'-')+
+  (tip?' · TIP ล่าสุดที่จัดเก็บ '+ommEscape(data.tip_checked_at_utc||'-'):' · ไม่พบ TIP ที่เผยแพร่')+'</p>';
+}
+async function checkOmmReentry(){
+ const id=selectedOmmId;if(!id)return;
+ const button=document.getElementById('ommReentryCheckBtn'),target=document.getElementById('ommReentryResult');
+ if(button){button.disabled=true;button.textContent='กำลังตรวจสอบ…';}
+ if(target)target.textContent='กำลังตรวจสอบ SATCAT และ TIP จาก Space-Track…';
+ try{
+  const data=await ommApi('/api/v1/reentry/'+encodeURIComponent(id));
+  renderOmmReentryStatus(data);
+ }catch(e){if(target)target.textContent='ตรวจสอบไม่สำเร็จ: '+e.message;}
+ finally{if(button){button.disabled=false;button.textContent='ตรวจสอบ Re-entry';}}
+}
+
 async function refreshOmmObject(id,force=false,deferCatalog=false){
  if(!id)return;
  const status=document.getElementById('ommDbStatus');
@@ -999,6 +1040,7 @@ async function exportOmmHistory(){
   a.href=url;a.download='de-orbit-omm-database.json';a.click();URL.revokeObjectURL(url);
  }catch(e){setText('ommDbStatus','ส่งออกไม่สำเร็จ: '+e.message);}
 }
+window.checkOmmReentry=checkOmmReentry;
 window.addOmmObject=addOmmObject;window.selectOmmObject=selectOmmObject;window.removeOmmObject=removeOmmObject;
 window.refreshOmmObject=refreshOmmObject;window.showOmmSnapshot=showOmmSnapshot;window.exportOmmHistory=exportOmmHistory;
 window.refreshAll=refreshAll;window.loadOlderOmmHistory=loadOlderOmmHistory;

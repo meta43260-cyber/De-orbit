@@ -189,7 +189,7 @@ def _fetch_satcat_record(catalog_id: int):
 
 
 @app.get("/api/v1/reentry/{catalog_id}")
-def get_reentry_status(catalog_id: int):
+def get_reentry_status(catalog_id: int, force: bool = False):
     """Return confirmed SATCAT decay status and persist only the latest TIP message."""
     if not 1 <= catalog_id <= 999999:
         raise HTTPException(status_code=422, detail="Catalog ID ต้องอยู่ในช่วง 1–999999")
@@ -201,13 +201,13 @@ def get_reentry_status(catalog_id: int):
         checked_at = _parse_utc_timestamp(saved.get("checked_at_utc")) if saved else None
         satcat_fresh = bool(checked_at and 0 <= (now - checked_at).total_seconds() < _REENTRY_SATCAT_TTL_SECONDS)
 
-        if saved and satcat_fresh and not saved.get("reentry_confirmed"):
+        if saved and satcat_fresh and not saved.get("reentry_confirmed") and not force:
             return _reentry_status_response(saved, cache_hit=True)
 
         if saved and saved.get("reentry_confirmed"):
             tip_checked_at = _parse_utc_timestamp(saved.get("tip_checked_at_utc"))
             tip_fresh = bool(tip_checked_at and 0 <= (now - tip_checked_at).total_seconds() < _REENTRY_TIP_TTL_SECONDS)
-            if satcat_fresh and tip_fresh:
+            if satcat_fresh and tip_fresh and not force:
                 return _reentry_status_response(saved, cache_hit=True)
 
         if saved and saved.get("reentry_confirmed"):

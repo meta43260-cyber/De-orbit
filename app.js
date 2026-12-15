@@ -861,7 +861,7 @@ function renderOmmDatabase(){
  }).join('');
  renderOmmHistory();
 }
-async function selectOmmObject(id){id=String(id);if(!ommObjects.includes(id))return;selectedOmmId=id;renderOmmDatabase();await loadOmmHistory(id,false);}
+async function selectOmmObject(id){id=String(id);if(!ommObjects.includes(id))return;selectedOmmId=id;renderOmmDatabase();await loadOmmHistory(id,false);await checkOmmReentry();}
 async function removeOmmObject(id){
  id=String(id);if(!confirm('ลบ NORAD '+id+' และประวัติ OMM ทั้งหมดจากฐานข้อมูล DE-ORBIT หรือไม่?'))return;
  try{await ommApi('/api/v1/omm/catalog/'+id,{method:'DELETE'});ommObjects=ommObjects.filter(x=>x!==id);delete ommHistoryCache[id];if(selectedOmmId===id)selectedOmmId=ommObjects[0]||'';renderOmmDatabase();if(selectedOmmId)await loadOmmHistory(selectedOmmId,false);setText('ommDbStatus','ลบ NORAD '+id+' และประวัติแล้ว');}

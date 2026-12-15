@@ -986,7 +986,7 @@ async function checkOmmReentry(){
  if(button){button.disabled=true;button.textContent='กำลังตรวจสอบ…';}
  if(target)target.textContent='กำลังตรวจสอบ SATCAT และ TIP จาก Space-Track…';
  try{
-  const data=await ommApi('/api/v1/reentry/'+encodeURIComponent(id));
+  const data=await ommApi('/api/v1/reentry/'+encodeURIComponent(id)+'?force=true');
   renderOmmReentryStatus(data);
  }catch(e){if(target)target.textContent='ตรวจสอบไม่สำเร็จ: '+e.message;}
  finally{if(button){button.disabled=false;button.textContent='ตรวจสอบ Re-entry';}}

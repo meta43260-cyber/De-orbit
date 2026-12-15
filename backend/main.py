@@ -156,107 +156,93 @@ def _upsert_reentry_status(row: dict):
     )
 
 
+def _fetch_reentry_class(class_name: str, catalog_id: int, limit: int = 1):
+    """Fetch a NORAD-specific record directly from Space-Track decay or tip class."""
+    if class_name not in ("decay", "tip"):
+        raise ValueError("Unsupported Space-Track reentry class")
+    path = (
+        "basicspacedata/query/class/" + class_name
+        + "/NORAD_CAT_ID/" + str(catalog_id)
+        + "/orderby/MSG_EPOCH%20desc/limit/" + str(limit) + "/format/json"
+    )
+    raw = _spacetrack_get(path)
+    try:
+        records = json.loads(raw or "[]")
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=503, detail=f"Space-Track ส่ง {class_name.upper()} ในรูปแบบ JSON ที่ไม่ถูกต้อง") from exc
+    if not isinstance(records, list):
+        raise HTTPException(status_code=503, detail=f"รูปแบบข้อมูล {class_name.upper()} จาก Space-Track ไม่ถูกต้อง")
+    return records
+
+
 def _fetch_latest_tip(catalog_id: int):
-    path = (
-        "basicspacedata/query/class/tip/NORAD_CAT_ID/"
-        + str(catalog_id)
-        + "/orderby/MSG_EPOCH%20desc/limit/1/format/json"
-    )
-    raw = _spacetrack_get(path)
-    try:
-        records = json.loads(raw or "[]")
-    except json.JSONDecodeError as exc:
-        raise HTTPException(status_code=503, detail="Space-Track ส่ง TIP ในรูปแบบ JSON ที่ไม่ถูกต้อง") from exc
-    if not isinstance(records, list):
-        raise HTTPException(status_code=503, detail="รูปแบบข้อมูล TIP จาก Space-Track ไม่ถูกต้อง")
-    return records[0] if records else None
-
-
-def _fetch_satcat_record(catalog_id: int):
-    path = (
-        "basicspacedata/query/class/satcat/NORAD_CAT_ID/"
-        + str(catalog_id)
-        + "/format/json"
-    )
-    raw = _spacetrack_get(path)
-    try:
-        records = json.loads(raw or "[]")
-    except json.JSONDecodeError as exc:
-        raise HTTPException(status_code=503, detail="Space-Track ส่ง SATCAT ในรูปแบบ JSON ที่ไม่ถูกต้อง") from exc
-    if not isinstance(records, list):
-        raise HTTPException(status_code=503, detail="รูปแบบข้อมูล SATCAT จาก Space-Track ไม่ถูกต้อง")
+    records = _fetch_reentry_class("tip", catalog_id, 1)
     return records[0] if records else None
 
 
 @app.get("/api/v1/reentry/{catalog_id}")
 def get_reentry_status(catalog_id: int, force: bool = False):
-    """Return confirmed SATCAT decay status and persist only the latest TIP message."""
+    """Read Space-Track decay and TIP classes; decay class is the confirmation source."""
     if not 1 <= catalog_id <= 999999:
         raise HTTPException(status_code=422, detail="Catalog ID ต้องอยู่ในช่วง 1–999999")
 
-    # Serialize checks to avoid duplicate SATCAT/TIP requests and respect Space-Track limits.
     with _REENTRY_STATUS_LOCK:
         now = datetime.now(timezone.utc)
         saved = _get_saved_reentry_status(catalog_id)
         checked_at = _parse_utc_timestamp(saved.get("checked_at_utc")) if saved else None
-        satcat_fresh = bool(checked_at and 0 <= (now - checked_at).total_seconds() < _REENTRY_SATCAT_TTL_SECONDS)
+        status_fresh = bool(checked_at and 0 <= (now - checked_at).total_seconds() < _REENTRY_SATCAT_TTL_SECONDS)
+        tip_checked_at = _parse_utc_timestamp(saved.get("tip_checked_at_utc")) if saved else None
+        tip_fresh = bool(tip_checked_at and 0 <= (now - tip_checked_at).total_seconds() < _REENTRY_TIP_TTL_SECONDS)
 
-        if saved and satcat_fresh and not saved.get("reentry_confirmed") and not force:
+        if saved and status_fresh and tip_fresh and not force:
             return _reentry_status_response(saved, cache_hit=True)
 
-        if saved and saved.get("reentry_confirmed"):
-            tip_checked_at = _parse_utc_timestamp(saved.get("tip_checked_at_utc"))
-            tip_fresh = bool(tip_checked_at and 0 <= (now - tip_checked_at).total_seconds() < _REENTRY_TIP_TTL_SECONDS)
-            if satcat_fresh and tip_fresh and not force:
-                return _reentry_status_response(saved, cache_hit=True)
+        # Space-Track class/decay is the sole source of confirmed historical re-entry.
+        decay_records = _fetch_reentry_class("decay", catalog_id, 1)
+        decay_record = decay_records[0] if decay_records else None
 
-        if saved and saved.get("reentry_confirmed"):
-            # A confirmed decay is permanent; never downgrade it if a later SATCAT
-            # response is temporarily empty or omits the historical record.
-            satcat_record = saved.get("satcat_record") or {}
-            decay_date = saved.get("decay_date")
-            object_name = saved.get("object_name") or satcat_record.get("SATNAME") or f"NORAD {catalog_id}"
-            if not satcat_fresh:
-                refreshed_satcat = _fetch_satcat_record(catalog_id) or {}
-                refreshed_decay = str(refreshed_satcat.get("DECAY") or "").strip()
-                try:
-                    refreshed_date = datetime.strptime(refreshed_decay, "%Y-%m-%d").date().isoformat() if refreshed_decay else None
-                except ValueError:
-                    refreshed_date = None
-                if refreshed_date:
-                    satcat_record = refreshed_satcat
-                    decay_date = refreshed_date
-                    object_name = str(refreshed_satcat.get("SATNAME") or refreshed_satcat.get("OBJECT_NAME") or object_name).strip()
+        # TIP is queried independently and remains a prediction unless decay exists.
+        latest_tip = saved.get("latest_tip") if saved else None
+        latest_prediction = None
+        if not tip_fresh or force:
+            tip_records = _fetch_reentry_class("tip", catalog_id, 1)
+            latest_prediction = tip_records[0] if tip_records else None
         else:
-            satcat_record = _fetch_satcat_record(catalog_id) or {}
-            decay_value = str(satcat_record.get("DECAY") or "").strip()
-            try:
-                decay_date = datetime.strptime(decay_value, "%Y-%m-%d").date().isoformat() if decay_value else None
-            except ValueError:
-                decay_date = None
-            object_name = str(satcat_record.get("SATNAME") or satcat_record.get("OBJECT_NAME") or f"NORAD {catalog_id}").strip()
+            latest_prediction = saved.get("latest_prediction")
 
-        confirmed = bool(decay_date)
-        latest_tip = saved.get("latest_tip") if saved and confirmed else None
-        tip_checked_at_utc = saved.get("tip_checked_at_utc") if saved and confirmed else None
-
-        if confirmed:
-            tip_checked_at = _parse_utc_timestamp(tip_checked_at_utc)
-            tip_fresh = bool(tip_checked_at and 0 <= (now - tip_checked_at).total_seconds() < _REENTRY_TIP_TTL_SECONDS)
-            if not tip_fresh:
-                latest_tip = _fetch_latest_tip(catalog_id)
-                tip_checked_at_utc = now.isoformat()
+        was_confirmed = bool(saved and saved.get("reentry_confirmed"))
+        confirmed = bool(decay_record) or was_confirmed
+        if decay_record:
+            object_name = str(decay_record.get("SATNAME") or decay_record.get("OBJECT_NAME")
+                              or (latest_prediction or {}).get("SATNAME")
+                              or (saved or {}).get("object_name") or f"NORAD {catalog_id}").strip()
+            decay_date = (decay_record.get("DECAY_EPOCH") or decay_record.get("DECAY")
+                          or (saved or {}).get("decay_date"))
+            confirmation_source = "Space-Track class/decay (decay_msg)"
+            confirmation_record = decay_record
+            # Once decay is confirmed, preserve the latest TIP separately as supporting context.
+            if latest_prediction is None and tip_fresh and saved:
+                latest_prediction = saved.get("latest_prediction")
+            latest_tip = latest_prediction
+        elif was_confirmed:
+            object_name = saved.get("object_name") or f"NORAD {catalog_id}"
+            decay_date = saved.get("decay_date")
+            confirmation_source = saved.get("confirmation_source") or "Space-Track class/decay"
+            confirmation_record = saved.get("satcat_record")
+            latest_tip = saved.get("latest_tip")
+        else:
+            object_name = str((latest_prediction or {}).get("SATNAME")
+                              or (saved or {}).get("object_name") or f"NORAD {catalog_id}").strip()
+            decay_date = None
+            confirmation_source = None
+            confirmation_record = None
+            latest_tip = None
 
         # Ensure the catalog parent row exists before writing reentry_status.
-        # This endpoint must also work for NORAD IDs that have never had OMM imported.
         _supabase_request(
             "POST",
             "satellite_catalog?on_conflict=norad_id",
-            {
-                "norad_id": catalog_id,
-                "object_name": object_name,
-                "last_seen_at": now.isoformat(),
-            },
+            {"norad_id": catalog_id, "object_name": object_name, "last_seen_at": now.isoformat()},
             "resolution=merge-duplicates,return=minimal",
         )
 
@@ -265,15 +251,20 @@ def get_reentry_status(catalog_id: int, force: bool = False):
             "object_name": object_name,
             "reentry_confirmed": confirmed,
             "decay_date": decay_date,
-            "confirmation_source": "Space-Track SATCAT" if confirmed else None,
-            "satcat_record": satcat_record or None,
-            "latest_tip": latest_tip,
+            "confirmation_source": confirmation_source,
+            "satcat_record": confirmation_record,
+            "latest_tip": latest_tip if confirmed else None,
+            "latest_prediction": latest_prediction,
             "checked_at_utc": now.isoformat(),
-            "tip_checked_at_utc": tip_checked_at_utc,
+            "tip_checked_at_utc": now.isoformat() if (not tip_fresh or force) else (saved or {}).get("tip_checked_at_utc"),
             "updated_at_utc": now.isoformat(),
         }
         _upsert_reentry_status(row)
-        return _reentry_status_response(row, cache_hit=False)
+        result = _reentry_status_response(row, cache_hit=False)
+        result["latest_prediction"] = latest_prediction
+        result["decay_record"] = decay_record
+        result["reentry_type"] = "Historical" if confirmed else ("Prediction" if latest_prediction else "No record")
+        return result
 
 
 

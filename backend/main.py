@@ -208,7 +208,7 @@ def get_reentry_status(catalog_id: int, force: bool = False):
             tip_records = _fetch_reentry_class("tip", catalog_id, 1)
             latest_prediction = tip_records[0] if tip_records else None
         else:
-            latest_prediction = saved.get("latest_prediction")
+            latest_prediction = None
 
         was_confirmed = bool(saved and saved.get("reentry_confirmed"))
         confirmed = bool(decay_record) or was_confirmed
@@ -221,8 +221,6 @@ def get_reentry_status(catalog_id: int, force: bool = False):
             confirmation_source = "Space-Track class/decay (decay_msg)"
             confirmation_record = decay_record
             # Once decay is confirmed, preserve the latest TIP separately as supporting context.
-            if latest_prediction is None and tip_fresh and saved:
-                latest_prediction = saved.get("latest_prediction")
             latest_tip = latest_prediction
         elif was_confirmed:
             object_name = saved.get("object_name") or f"NORAD {catalog_id}"
@@ -254,7 +252,6 @@ def get_reentry_status(catalog_id: int, force: bool = False):
             "confirmation_source": confirmation_source,
             "satcat_record": confirmation_record,
             "latest_tip": latest_tip if confirmed else None,
-            "latest_prediction": latest_prediction,
             "checked_at_utc": now.isoformat(),
             "tip_checked_at_utc": now.isoformat() if (not tip_fresh or force) else (saved or {}).get("tip_checked_at_utc"),
             "updated_at_utc": now.isoformat(),

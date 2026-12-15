@@ -210,10 +210,23 @@ def get_reentry_status(catalog_id: int):
             if satcat_fresh and tip_fresh:
                 return _reentry_status_response(saved, cache_hit=True)
 
-        if satcat_fresh and saved and saved.get("reentry_confirmed"):
+        if saved and saved.get("reentry_confirmed"):
+            # A confirmed decay is permanent; never downgrade it if a later SATCAT
+            # response is temporarily empty or omits the historical record.
             satcat_record = saved.get("satcat_record") or {}
             decay_date = saved.get("decay_date")
             object_name = saved.get("object_name") or satcat_record.get("SATNAME") or f"NORAD {catalog_id}"
+            if not satcat_fresh:
+                refreshed_satcat = _fetch_satcat_record(catalog_id) or {}
+                refreshed_decay = str(refreshed_satcat.get("DECAY") or "").strip()
+                try:
+                    refreshed_date = datetime.strptime(refreshed_decay, "%Y-%m-%d").date().isoformat() if refreshed_decay else None
+                except ValueError:
+                    refreshed_date = None
+                if refreshed_date:
+                    satcat_record = refreshed_satcat
+                    decay_date = refreshed_date
+                    object_name = str(refreshed_satcat.get("SATNAME") or refreshed_satcat.get("OBJECT_NAME") or object_name).strip()
         else:
             satcat_record = _fetch_satcat_record(catalog_id) or {}
             decay_value = str(satcat_record.get("DECAY") or "").strip()

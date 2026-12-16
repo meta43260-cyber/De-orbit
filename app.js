@@ -46,6 +46,10 @@ function parseTLEBulk(text,id){
   const seen=new Set();return out.filter(o=>{const k=Math.round(o.epoch/HOUR);if(seen.has(k))return false;seen.add(k);return true;});
 }
 const HKEY=id=>'reentry_hist_'+id,CKEY=id=>'reentry_cache_'+id;
+const CONFIRMED_KEY='deorbit_reentry_confirmed_v1';
+let confirmedObjects={};try{confirmedObjects=JSON.parse(localStorage.getItem(CONFIRMED_KEY))||{};}catch(e){}
+function isManuallyConfirmed(id){return !!confirmedObjects[String(id)];}
+function saveConfirmed(id,v){confirmedObjects[String(id)]=v;try{localStorage.setItem(CONFIRMED_KEY,JSON.stringify(confirmedObjects));}catch(e){} }
 function loadLocalHist(id){try{return JSON.parse(localStorage.getItem(HKEY(id)))||[];}catch(e){return[];}}
 function saveLocalHist(id,arr){try{localStorage.setItem(HKEY(id),JSON.stringify(arr.slice(-200)));}catch(e){}}
 function collectTLE(id,tle){const arr=loadLocalHist(id);if(!arr.some(x=>Math.abs(x.epoch-tle.epoch)<HOUR)){arr.push(tle);arr.sort((a,b)=>a.epoch-b.epoch);saveLocalHist(id,arr);}return arr;}
@@ -281,6 +285,7 @@ document.addEventListener('DOMContentLoaded',()=>{
   wl.className='glass rounded-xl p-4';
   wl.innerHTML='<div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-3"><div><h3 class="font-semibold text-lg">ฐานข้อมูลวัตถุที่ติดตาม</h3><p class="text-xs text-gray-400 mt-1">เลือกแถวเพื่อเปิดประวัติวงโคจร · เก็บข้อมูลในเบราว์เซอร์นี้</p></div><span id="wlCount" class="text-xs text-blue-300">0/10 รายการ</span></div><input id="watchlistSearch" type="search" placeholder="ค้นหาชื่อวัตถุหรือ NORAD ID..." class="w-full md:max-w-sm bg-slate-900 rounded-lg px-3 py-2 text-sm text-white mb-3"><div id="watchlist"></div>';
   document.getElementById('noradInput').closest('section').after(wl);
+  const cp=document.createElement('div');cp.id='reentryConfirmationPanel';cp.className='mt-4';document.getElementById('orbitOverview').appendChild(cp);
   document.getElementById('watchlistSearch').addEventListener('input',renderWatchlist);
   if(!watchlist.includes(curNorad))watchlist.push(curNorad);
   saveWatch();
@@ -314,7 +319,10 @@ async function refreshAll(manual){
     try{lastWeather=await fetchSpaceWeather();}catch(e){}
     let okCount=0;
     for(const id of watchlist){
+      if(isManuallyConfirmed(id)){okCount++;continue;}
       try{
+        const stateResponse=await fetch(API_BASE_URL+'/api/v1/reentry/'+encodeURIComponent(id)+'/status');
+        if(stateResponse.ok){const state=await stateResponse.json();if(state.reentry_confirmed&&String(state.confirmation_source||'').startsWith('User-confirmed')){saveConfirmed(id,{confirmed_at_utc:state.decay_date,source:state.confirmation_source});okCount++;continue;}}
         const res=await fetchTLEHistory(id,30,ttl);
         const pred=predictReentry(res,lastWeather);
         summaries[id]={res:res,pred:pred};
@@ -325,7 +333,8 @@ async function refreshAll(manual){
     }
     renderWatchlist();
     const s=summaries[curNorad];
-    if(s&&s.pred&&s.res)render(s.pred,s.res,lastWeather);
+    if(isManuallyConfirmed(curNorad))renderConfirmedObject(curNorad);
+    else if(s&&s.pred&&s.res)render(s.pred,s.res,lastWeather);
     else{noPred();horizonNote('','hidden');toast('ดึงข้อมูลไม่ได้: '+((s&&s.error)||'ไม่ทราบสาเหตุ'));}
     renderLearning();
     st.textContent='อัปเดต '+okCount+'/'+watchlist.length+' วัตถุ '+new Date().toLocaleTimeString('th-TH',{hour:'2-digit',minute:'2-digit'});
@@ -388,6 +397,29 @@ function renderWatchlist(){
     '</tbody></table>';
 }
 
+function renderConfirmedObject(id){
+  const c=confirmedObjects[String(id)]||{};noPred();setText('noradId',id);setText('dataSource','Manual confirmation');
+  horizonNote('ยืนยันการเข้าชั้นบรรยากาศแล้ว · '+(c.confirmed_at_utc||'ไม่ระบุเวลา')+' · ระบบหยุดค้นหา OMM/TIP','text-green-300');
+  renderOrbitRecords(loadLocalHist(id));renderConfirmationPanel(id);
+}
+function renderConfirmationPanel(id){
+  const panel=document.getElementById('reentryConfirmationPanel');if(!panel)return;
+  if(isManuallyConfirmed(id)){const c=confirmedObjects[id];panel.innerHTML='<div class="border border-green-500/40 rounded-lg p-3"><b class="text-green-300">✓ ยืนยัน Re-entry แล้ว</b><p class="text-xs mt-1">'+esc(c.confirmed_at_utc||'')+' UTC</p><button class="mt-2 w-full bg-blue-700 rounded-lg py-2" onclick="exportConfirmedOMM(\\''+esc(id)+'\\')">ดาวน์โหลด OMM + TIP (JSON)</button></div>';return;}
+  panel.innerHTML='<div class="border border-yellow-500/30 rounded-lg p-3"><b class="text-yellow-200">ยืนยันการเข้าชั้นบรรยากาศ</b><p class="text-xs mt-1">เมื่อยืนยัน ระบบจะหยุดค้นหา OMM/TIP และคงประวัติ/กราฟไว้</p><label class="block text-xs mt-2">เวลา Re-entry (UTC)<input id="confirmedAtInput" type="datetime-local" class="w-full bg-gray-800 rounded-lg p-2 mt-1" value="'+new Date().toISOString().slice(0,16)+'"></label><button class="mt-2 w-full bg-amber-600 rounded-lg py-2" onclick="confirmReentry(\\''+esc(id)+'\\')">ยืนยัน Re-entry</button></div>';
+}
+async function confirmReentry(id){
+  const v=document.getElementById('confirmedAtInput')?.value;if(!v){toast('กรุณาระบุเวลา UTC');return;}
+  if(!confirm('ยืนยัน Re-entry ของ NORAD '+id+' และหยุดติดตาม?'))return;
+  try{const d=new Date(v+'Z');const r=await fetch(API_BASE_URL+'/api/v1/reentry/'+id+'/confirm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmed_at_utc:d.toISOString()})});if(!r.ok)throw Error((await r.text()).slice(0,200));const x=await r.json();saveConfirmed(id,{confirmed_at_utc:x.decay_date,source:x.confirmation_source});renderConfirmedObject(id);renderWatchlist();toast('ยืนยัน Re-entry แล้ว',true);}catch(e){toast('บันทึกไม่สำเร็จ: '+e.message);}
+}
+async function exportConfirmedOMM(id){
+  try{let offset=0,records=[],more=true;while(more){const r=await fetch(API_BASE_URL+'/api/v1/omm/'+id+'/history?limit=500&offset='+offset);if(!r.ok)throw Error('OMM history HTTP '+r.status);const d=await r.json();records.push(...(d.items||[]));more=!!d.has_more;offset+=d.items?.length||0;if(!d.items?.length)break;}
+  const r=await fetch(API_BASE_URL+'/api/v1/reentry/'+id+'/status');if(!r.ok)throw Error('TIP status HTTP '+r.status);const st=await r.json(),tip=st.latest_tip||null,actual=Date.parse(st.decay_date||''),tipTime=tip?Date.parse(tip.DECAY_EPOCH||''):NaN,delta=Number.isFinite(actual)&&Number.isFinite(tipTime)?Math.abs(actual-tipTime)/60000:null,tipMatch=tip&&delta!==null&&delta<=10?{record:tip,delta_minutes:delta}:null;
+  const out={schema:'de-orbit-confirmed-reentry-v1',norad_id:id,object_name:st.object_name,reentry:{confirmed:true,confirmed_at_utc:st.decay_date,source:st.confirmation_source},omm_history:{count:records.length,records},latest_tip_within_10_minutes:tipMatch,tip_available:!!tip,tip_note:tipMatch?'TIP คลาดจากเวลายืนยันไม่เกิน 10 นาที':tip?'มี TIP แต่เวลาไม่ตรงเกณฑ์ 10 นาที':'ไม่พบ TIP'};
+  const blob=new Blob([JSON.stringify(out,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='de-orbit-'+id+'-archive.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }catch(e){toast('ส่งออกไม่สำเร็จ: '+e.message);}
+}
+window.confirmReentry=confirmReentry;window.exportConfirmedOMM=exportConfirmedOMM;
 function render(p,res,weather){
   const hd=p.horizonDays;
   let note='',nc='text-yellow-300',tU='-',tI='-',uU='-',uI='-',badge='N/A',bcls='bg-gray-600';

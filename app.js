@@ -400,7 +400,7 @@ function renderWatchlist(){
 function renderConfirmedObject(id){
   const c=confirmedObjects[String(id)]||{};noPred();setText('noradId',id);setText('dataSource','Manual confirmation');
   horizonNote('ยืนยันการเข้าชั้นบรรยากาศแล้ว · '+(c.confirmed_at_utc||'ไม่ระบุเวลา')+' · ระบบหยุดค้นหา OMM/TIP','text-green-300');
-  renderOrbitRecords(loadLocalHist(id));renderConfirmationPanel(id);
+  const hist=loadLocalHist(id);renderOrbitRecords(hist);try{drawDecay(hist);}catch(e){}try{drawRate(hist);}catch(e){}renderConfirmationPanel(id);
 }
 function renderConfirmationPanel(id){
   const panel=document.getElementById('reentryConfirmationPanel');if(!panel)return;

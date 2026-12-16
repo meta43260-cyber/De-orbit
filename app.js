@@ -277,7 +277,8 @@ function selectObject(id){
   curNorad=id;localStorage.setItem('lastNorad',id);
   document.getElementById('noradInput').value=id;
   const s=summaries[id];
-  if(s&&s.pred&&s.res)render(s.pred,s.res,lastWeather);else refreshAll(false);
+  if(isManuallyConfirmed(id))renderConfirmedObject(id);
+  else if(s&&s.pred&&s.res)render(s.pred,s.res,lastWeather);else refreshAll(false);
   window.scrollTo({top:0,behavior:'smooth'});
 }
 document.addEventListener('DOMContentLoaded',()=>{

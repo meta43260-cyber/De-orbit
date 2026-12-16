@@ -185,6 +185,33 @@ def _fetch_latest_tip(catalog_id: int):
     return records[0] if records else None
 
 
+@app.get("/api/v1/reentry/{catalog_id}/status")
+def get_reentry_status_only(catalog_id: int):
+    if not 1 <= catalog_id <= 999999:
+        raise HTTPException(status_code=422, detail="Catalog ID ต้องอยู่ในช่วง 1–999999")
+    saved = _get_saved_reentry_status(catalog_id)
+    return _reentry_status_response(saved, cache_hit=True) if saved else {"norad_id": catalog_id, "reentry_confirmed": False}
+
+
+@app.post("/api/v1/reentry/{catalog_id}/confirm")
+def confirm_reentry_manually(catalog_id: int, payload: dict):
+    if not 1 <= catalog_id <= 999999:
+        raise HTTPException(status_code=422, detail="Catalog ID ต้องอยู่ในช่วง 1–999999")
+    confirmed_at = _parse_utc_timestamp(payload.get("confirmed_at_utc"))
+    if not confirmed_at:
+        raise HTTPException(status_code=422, detail="ต้องระบุ confirmed_at_utc เป็นเวลา ISO-8601")
+    saved = _get_saved_reentry_status(catalog_id) or {}
+    now = datetime.now(timezone.utc).isoformat()
+    row = {"norad_id": catalog_id, "object_name": saved.get("object_name") or f"NORAD {catalog_id}",
+           "reentry_confirmed": True, "decay_date": confirmed_at.isoformat(),
+           "confirmation_source": "User-confirmed in DE-ORBIT",
+           "satcat_record": saved.get("satcat_record"), "latest_tip": saved.get("latest_tip"),
+           "checked_at_utc": now, "tip_checked_at_utc": saved.get("tip_checked_at_utc"),
+           "updated_at_utc": now}
+    _upsert_reentry_status(row)
+    return _reentry_status_response(row, cache_hit=False)
+
+
 @app.get("/api/v1/reentry/{catalog_id}")
 def get_reentry_status(catalog_id: int, force: bool = False):
     """Read Space-Track decay and TIP classes; decay class is the confirmation source."""
@@ -194,6 +221,8 @@ def get_reentry_status(catalog_id: int, force: bool = False):
     with _REENTRY_STATUS_LOCK:
         now = datetime.now(timezone.utc)
         saved = _get_saved_reentry_status(catalog_id)
+        if saved and saved.get("reentry_confirmed") and str(saved.get("confirmation_source") or "").startswith("User-confirmed"):
+            return _reentry_status_response(saved, cache_hit=True)
         checked_at = _parse_utc_timestamp(saved.get("checked_at_utc")) if saved else None
         status_fresh = bool(checked_at and 0 <= (now - checked_at).total_seconds() < _REENTRY_SATCAT_TTL_SECONDS)
         tip_checked_at = _parse_utc_timestamp(saved.get("tip_checked_at_utc")) if saved else None
@@ -960,6 +989,9 @@ def get_latest_omm(catalog_id: int):
     """Fetch and validate the latest Space-Track GP OMM, then append an immutable snapshot."""
     if not 1 <= catalog_id <= 999999:
         raise HTTPException(status_code=422, detail="Catalog ID ต้องอยู่ในช่วง 1–999999")
+    saved_status = _get_saved_reentry_status(catalog_id)
+    if saved_status and saved_status.get("reentry_confirmed") and str(saved_status.get("confirmation_source") or "").startswith("User-confirmed"):
+        raise HTTPException(status_code=410, detail="วัตถุนี้ได้รับการยืนยัน Re-entry แล้ว ระบบหยุดติดตาม OMM")
     now = time.time()
     cached = _OMM_SOURCE_CACHE.get(catalog_id)
     if cached and now - cached[0] < _TLE_CACHE_TTL_SECONDS:

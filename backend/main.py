@@ -135,8 +135,10 @@ def _reentry_status_response(row: dict, cache_hit: bool = False) -> dict:
         "satcat_record": row.get("satcat_record"),
         "latest_tip": latest_prediction,
         "latest_prediction": latest_prediction,
-        "decay_record": row.get("satcat_record") if confirmed else None,
-        "reentry_type": "Historical" if confirmed else ("Prediction" if latest_prediction else "No record"),
+        "decay_record": row.get("satcat_record"),
+        "reentry_type": ("Historical" if confirmed else
+                         ("Pending" if row.get("satcat_record") and row.get("decay_date") else
+                          ("Prediction" if latest_prediction else "No record"))),
         "checked_at_utc": row.get("checked_at_utc"),
         "tip_checked_at_utc": row.get("tip_checked_at_utc"),
         "cache_hit": cache_hit,
@@ -232,7 +234,9 @@ def get_reentry_status(catalog_id: int, force: bool = False):
         # A cache hit is valid only when the TIP payload itself is present (or a
         # successful empty TIP lookup was recorded). Never return an empty payload
         # merely because the timestamp is fresh after an older buggy deployment.
-        if saved and status_fresh and tip_fresh and saved_tip is not None and not force:
+        saved_decay_dt = _parse_utc_timestamp(saved.get("decay_date")) if saved else None
+        saved_decay_is_future = bool(saved_decay_dt and saved_decay_dt > now)
+        if saved and status_fresh and tip_fresh and saved_tip is not None and not force and not saved_decay_is_future:
             return _reentry_status_response(saved, cache_hit=True)
 
         # Fetch the authoritative historical confirmation and the latest prediction
@@ -249,24 +253,40 @@ def get_reentry_status(catalog_id: int, force: bool = False):
             tip_checked_now = (saved or {}).get("tip_checked_at_utc") or now.isoformat()
 
         was_confirmed = bool(saved and saved.get("reentry_confirmed"))
-        confirmed = bool(decay_record) or was_confirmed
+        saved_source = str((saved or {}).get("confirmation_source") or "")
+        saved_is_manual = saved_source.startswith("User-confirmed")
         if decay_record:
             object_name = str(decay_record.get("SATNAME") or decay_record.get("OBJECT_NAME")
                               or (latest_prediction or {}).get("SATNAME")
                               or (saved or {}).get("object_name") or f"NORAD {catalog_id}").strip()
-            decay_date = (decay_record.get("DECAY_EPOCH") or decay_record.get("DECAY")
-                          or (saved or {}).get("decay_date"))
-            confirmation_source = "Space-Track class/decay (decay_msg)"
+            decay_date = (decay_record.get("DECAY_EPOCH") or decay_record.get("DECAY_DATE")
+                          or decay_record.get("DECAY") or (saved or {}).get("decay_date"))
+            decay_dt = _parse_utc_timestamp(decay_date)
+            # A future decay date is not a completed re-entry. Keep the source
+            # record for audit, but classify it as pending until its date passes.
+            confirmed = bool(decay_dt and decay_dt <= now)
+            confirmation_source = ("Space-Track class/decay (decay_msg)"
+                                   if confirmed else "Space-Track class/decay (future/invalid date; pending)")
             confirmation_record = decay_record
+        elif was_confirmed and saved_is_manual:
+            object_name = saved.get("object_name") or f"NORAD {catalog_id}"
+            decay_date = saved.get("decay_date")
+            confirmed = True
+            confirmation_source = saved_source
+            confirmation_record = saved.get("satcat_record")
         elif was_confirmed:
             object_name = saved.get("object_name") or f"NORAD {catalog_id}"
             decay_date = saved.get("decay_date")
-            confirmation_source = saved.get("confirmation_source") or "Space-Track class/decay"
+            saved_decay_dt = _parse_utc_timestamp(decay_date)
+            confirmed = bool(saved_decay_dt and saved_decay_dt <= now)
+            confirmation_source = (saved_source if confirmed else
+                                   "Space-Track class/decay (future/invalid date; pending)")
             confirmation_record = saved.get("satcat_record")
         else:
             object_name = str((latest_prediction or {}).get("SATNAME")
                               or (saved or {}).get("object_name") or f"NORAD {catalog_id}").strip()
             decay_date = None
+            confirmed = False
             confirmation_source = None
             confirmation_record = None
 

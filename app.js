@@ -990,10 +990,11 @@ function renderOmmReentryStatus(data){
  const target=document.getElementById('ommReentryResult');if(!target)return;
  if(!data){target.textContent='ยังไม่มีข้อมูล';return;}
  const confirmed=!!data.reentry_confirmed;
- const tip=confirmed?(data.latest_tip||null):(data.latest_prediction||null);
+ const pending=!confirmed&&data.reentry_type==='Pending';
+ const tip=data.latest_tip||data.latest_prediction||null;
  const record=data.decay_record||data.satcat_record||null;
- const cells=confirmed?[
-  ['Decay Epoch (Space-Track decay)',data.decay_date||record?.DECAY_EPOCH||record?.DECAY||'-'],
+ const cells=confirmed||pending?[
+  ['Decay Epoch (Space-Track decay)',data.decay_date||record?.DECAY_EPOCH||record?.DECAY_DATE||record?.DECAY||'-'],
   ['Decay Message Epoch',record?.MSG_EPOCH??'-'],
   ['Source',data.confirmation_source||'Space-Track class/decay'],
   ['Latest TIP Message Epoch',tip?.MSG_EPOCH??'-'],
@@ -1008,8 +1009,8 @@ function renderOmmReentryStatus(data){
   ['Source',tip?.SOURCE||'TIP_msg'],
   ['Type','Prediction']
  ];
- target.innerHTML='<div style="color:'+(confirmed?'#34d399':'#fbbf24')+';font-weight:700;margin-bottom:8px">'+
-  (confirmed?'ยืนยัน Re-entry แล้ว · Historical':'ยังเป็นการคาดการณ์ · Prediction')+' · '+ommEscape(data.object_name||('NORAD '+data.norad_id))+'</div>'+
+ target.innerHTML='<div style="color:'+(confirmed?'#34d399':pending?'#fb923c':'#fbbf24')+';font-weight:700;margin-bottom:8px">'+
+  (confirmed?'ยืนยัน Re-entry แล้ว · Historical':pending?'พบ Decay record แต่วันที่ยังอยู่ในอนาคต/ไม่ถูกต้อง · Pending':'ยังเป็นการคาดการณ์ · Prediction')+' · '+ommEscape(data.object_name||('NORAD '+data.norad_id))+'</div>'+
   '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px">'+
   cells.map(c=>'<div style="background:#0b1728;border:1px solid #26364d;border-radius:8px;padding:9px"><small style="display:block;color:#94a3b8">'+ommEscape(c[0])+'</small><strong style="display:block;overflow-wrap:anywhere">'+ommEscape(c[1])+'</strong></div>').join('')+
   '</div><p style="margin-top:8px">แหล่งข้อมูล: Space-Track class/'+(confirmed?'decay':'tip')+' · ตรวจสอบล่าสุด '+ommEscape(data.checked_at_utc||'-')+

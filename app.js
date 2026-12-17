@@ -1014,7 +1014,7 @@ function renderOmmReentryStatus(data){
   '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px">'+
   cells.map(c=>'<div style="background:#0b1728;border:1px solid #26364d;border-radius:8px;padding:9px"><small style="display:block;color:#94a3b8">'+ommEscape(c[0])+'</small><strong style="display:block;overflow-wrap:anywhere">'+ommEscape(c[1])+'</strong></div>').join('')+
   '</div><p style="margin-top:8px">แหล่งข้อมูล: Space-Track class/'+(confirmed?'decay':'tip')+' · ตรวจสอบล่าสุด '+ommEscape(data.checked_at_utc||'-')+
-  (confirmed?(tip?' · TIP ล่าสุดจัดเก็บ '+ommEscape(data.tip_checked_at_utc||'-'):' · ไม่มี TIP ล่าสุด'):' · ยังไม่บันทึกเป็น Re-entry ที่ยืนยันแล้ว')+'</p>';
+  ((confirmed||pending)?(tip?' · TIP ล่าสุดจัดเก็บ '+ommEscape(data.tip_checked_at_utc||'-'):' · ไม่มี TIP ล่าสุด'):(pending?' · รอวันที่ Decay/หลักฐานยืนยัน':' · ยังไม่บันทึกเป็น Re-entry ที่ยืนยันแล้ว'))+'</p>';
 }
 async function checkOmmReentry(){
  const id=selectedOmmId;if(!id)return;

@@ -26,7 +26,7 @@ from sgp4.api import Satrec, SGP4_ERRORS, jday, WGS72
 from sgp4.omm import initialize as initialize_omm
 from sgp4.exporter import export_tle
 
-APP_VERSION = "5.4.0-spacetrack-omm-dedup"
+APP_VERSION = "5.5.0-reentry-auto-stop"
 MU = 3.986004418e14          # m^3/s^2
 RE = 6378137.0               # WGS-84 equatorial radius, m
 J2 = 1.08262668e-3
@@ -231,12 +231,11 @@ def get_reentry_status(catalog_id: int, force: bool = False):
         tip_fresh = bool(tip_checked_at and 0 <= (now - tip_checked_at).total_seconds() < _REENTRY_TIP_TTL_SECONDS)
         saved_tip = saved.get("latest_tip") if saved else None
 
-        # A cache hit is valid only when the TIP payload itself is present (or a
-        # successful empty TIP lookup was recorded). Never return an empty payload
-        # merely because the timestamp is fresh after an older buggy deployment.
+        # Automatic lifecycle checks need only the authoritative decay class;
+        # TIP is fetched separately when the user explicitly requests a full check.
         saved_decay_dt = _parse_utc_timestamp(saved.get("decay_date")) if saved else None
         saved_decay_is_future = bool(saved_decay_dt and saved_decay_dt > now)
-        if saved and status_fresh and tip_fresh and saved_tip is not None and not force and not saved_decay_is_future:
+        if saved and status_fresh and not force and not saved_decay_is_future:
             return _reentry_status_response(saved, cache_hit=True)
 
         # Fetch the authoritative historical confirmation and the latest prediction
@@ -244,13 +243,15 @@ def get_reentry_status(catalog_id: int, force: bool = False):
         decay_records = _fetch_reentry_class("decay", catalog_id, 1)
         decay_record = decay_records[0] if decay_records else None
 
-        if force or not tip_fresh or saved_tip is None:
+        if force:
+            # Full TIP refresh is reserved for an explicit user check. Automatic
+            # watchlist lifecycle checks only need the authoritative decay class.
             tip_records = _fetch_reentry_class("tip", catalog_id, 1)
             latest_prediction = tip_records[0] if tip_records else None
             tip_checked_now = now.isoformat()
         else:
             latest_prediction = saved_tip
-            tip_checked_now = (saved or {}).get("tip_checked_at_utc") or now.isoformat()
+            tip_checked_now = (saved or {}).get("tip_checked_at_utc")
 
         was_confirmed = bool(saved and saved.get("reentry_confirmed"))
         saved_source = str((saved or {}).get("confirmation_source") or "")
@@ -1017,8 +1018,8 @@ def get_latest_omm(catalog_id: int):
     if not 1 <= catalog_id <= 999999:
         raise HTTPException(status_code=422, detail="Catalog ID ต้องอยู่ในช่วง 1–999999")
     saved_status = _get_saved_reentry_status(catalog_id)
-    if saved_status and saved_status.get("reentry_confirmed") and str(saved_status.get("confirmation_source") or "").startswith("User-confirmed"):
-        raise HTTPException(status_code=410, detail="วัตถุนี้ได้รับการยืนยัน Re-entry แล้ว ระบบหยุดติดตาม OMM")
+    if saved_status and saved_status.get("reentry_confirmed"):
+        raise HTTPException(status_code=410, detail="วัตถุนี้ได้รับการยืนยัน Re-entry แล้ว (Space-Track หรือผู้ใช้) ระบบหยุดติดตาม OMM")
     now = time.time()
     cached = _OMM_SOURCE_CACHE.get(catalog_id)
     if cached and now - cached[0] < _TLE_CACHE_TTL_SECONDS:

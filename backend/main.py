@@ -231,14 +231,11 @@ def get_reentry_status(catalog_id: int, force: bool = False):
         tip_fresh = bool(tip_checked_at and 0 <= (now - tip_checked_at).total_seconds() < _REENTRY_TIP_TTL_SECONDS)
         saved_tip = saved.get("latest_tip") if saved else None
 
-        # A cache hit is valid only when the TIP payload itself is present (or a
-        # successful empty TIP lookup was recorded). Never return an empty payload
-        # merely because the timestamp is fresh after an older buggy deployment.
+        # Automatic lifecycle checks need only the authoritative decay class;
+        # TIP is fetched separately when the user explicitly requests a full check.
         saved_decay_dt = _parse_utc_timestamp(saved.get("decay_date")) if saved else None
         saved_decay_is_future = bool(saved_decay_dt and saved_decay_dt > now)
         if saved and status_fresh and not force and not saved_decay_is_future:
-            return _reentry_status_response(saved, cache_hit=True)
-        if saved and status_fresh and tip_fresh and saved_tip is not None and not force and not saved_decay_is_future:
             return _reentry_status_response(saved, cache_hit=True)
 
         # Fetch the authoritative historical confirmation and the latest prediction

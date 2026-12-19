@@ -236,6 +236,8 @@ def get_reentry_status(catalog_id: int, force: bool = False):
         # merely because the timestamp is fresh after an older buggy deployment.
         saved_decay_dt = _parse_utc_timestamp(saved.get("decay_date")) if saved else None
         saved_decay_is_future = bool(saved_decay_dt and saved_decay_dt > now)
+        if saved and status_fresh and not force and not saved_decay_is_future:
+            return _reentry_status_response(saved, cache_hit=True)
         if saved and status_fresh and tip_fresh and saved_tip is not None and not force and not saved_decay_is_future:
             return _reentry_status_response(saved, cache_hit=True)
 
@@ -244,13 +246,15 @@ def get_reentry_status(catalog_id: int, force: bool = False):
         decay_records = _fetch_reentry_class("decay", catalog_id, 1)
         decay_record = decay_records[0] if decay_records else None
 
-        if force or not tip_fresh or saved_tip is None:
+        if force:
+            # Full TIP refresh is reserved for an explicit user check. Automatic
+            # watchlist lifecycle checks only need the authoritative decay class.
             tip_records = _fetch_reentry_class("tip", catalog_id, 1)
             latest_prediction = tip_records[0] if tip_records else None
             tip_checked_now = now.isoformat()
         else:
             latest_prediction = saved_tip
-            tip_checked_now = (saved or {}).get("tip_checked_at_utc") or now.isoformat()
+            tip_checked_now = (saved or {}).get("tip_checked_at_utc")
 
         was_confirmed = bool(saved and saved.get("reentry_confirmed"))
         saved_source = str((saved or {}).get("confirmation_source") or "")

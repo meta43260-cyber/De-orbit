@@ -26,7 +26,7 @@ from sgp4.api import Satrec, SGP4_ERRORS, jday, WGS72
 from sgp4.omm import initialize as initialize_omm
 from sgp4.exporter import export_tle
 
-APP_VERSION = "5.3.0-spacetrack-only"
+APP_VERSION = "5.4.0-spacetrack-omm-dedup"
 MU = 3.986004418e14          # m^3/s^2
 RE = 6378137.0               # WGS-84 equatorial radius, m
 J2 = 1.08262668e-3
@@ -316,37 +316,44 @@ def get_reentry_status(catalog_id: int, force: bool = False):
 
 
 def _persist_omm_snapshot(result: dict) -> bool:
-    """Update catalog last-seen time, but append a snapshot only when OMM data changed."""
+    """Persist one immutable snapshot per NORAD ID + OMM epoch.
+
+    Object names are descriptive metadata, not part of snapshot identity:
+    providers may change spelling/casing without publishing a new orbital epoch.
+    The database unique constraint is the cross-process race guard.
+    """
     captured = datetime.now(timezone.utc).isoformat()
     catalog = {"norad_id": result["catalog_id"], "object_name": result["name"],
                "last_seen_at": captured}
     _supabase_request("POST", "satellite_catalog?on_conflict=norad_id", catalog,
                       "resolution=merge-duplicates,return=minimal")
 
-    # Serialize compare-and-insert so concurrent refreshes do not append duplicates.
+    epoch = str(result["epoch_utc"])
+    # Encode the UTC offset's '+' so it is not interpreted as a query-space.
+    epoch_filter = urllib.parse.quote(epoch, safe="")
     with _OMM_SNAPSHOT_LOCK:
-        latest_raw, _ = _supabase_request(
+        existing_raw, _ = _supabase_request(
             "GET",
-            f"omm_snapshots?select=object_name,omm_fields&norad_id=eq.{result['catalog_id']}"
-            "&order=captured_at_utc.desc&limit=1",
+            f"omm_snapshots?select=id&norad_id=eq.{result['catalog_id']}"
+            f"&epoch_utc=eq.{epoch_filter}&limit=1",
         )
-        latest_rows = json.loads(latest_raw or "[]")
-        if latest_rows:
-            latest = latest_rows[0]
-            old_fields = latest.get("omm_fields") or {}
-            new_fields = result.get("omm_fields") or {}
-            old_signature = json.dumps(old_fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-            new_signature = json.dumps(new_fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-            if old_signature == new_signature and latest.get("object_name") == result.get("name"):
-                return False
+        if json.loads(existing_raw or "[]"):
+            return False
 
         snapshot = {"norad_id": result["catalog_id"], "object_name": result["name"],
-                    "epoch_utc": result["epoch_utc"], "captured_at_utc": captured,
+                    "epoch_utc": epoch, "captured_at_utc": captured,
                     "source": result.get("source", "Unknown"),
                     "source_url": result.get("source_url", ""),
                     "omm_fields": result["omm_fields"], "raw_response": result}
-        _supabase_request("POST", "omm_snapshots", snapshot, "return=minimal")
-        return True
+        # The unique (norad_id, epoch_utc) index makes this safe across
+        # multiple Render workers/instances. A concurrent duplicate is ignored.
+        inserted_raw, _ = _supabase_request(
+            "POST",
+            "omm_snapshots?on_conflict=norad_id,epoch_utc",
+            snapshot,
+            "resolution=ignore-duplicates,return=representation",
+        )
+        return bool(json.loads(inserted_raw or "[]"))
 
 
 class AtmosphereRequest(BaseModel):

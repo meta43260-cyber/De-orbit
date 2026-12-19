@@ -1060,6 +1060,7 @@ async function refreshOmmObject(id,force=false,deferCatalog=false){
   if(String(id)===selectedOmmId)renderOmmReentryStatus(reentry);
   renderOmmDatabase();
   if(reentry.reentry_confirmed){
+   if(!deferCatalog)await loadOmmCatalog();
    if(status)status.textContent='NORAD '+id+' · ยืนยัน Re-entry แล้ว ('+(reentry.decay_date||'ไม่ระบุวันที่')+') · ข้ามการดึง OMM และหยุดติดตาม';
    return;
   }

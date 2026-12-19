@@ -26,7 +26,7 @@ from sgp4.api import Satrec, SGP4_ERRORS, jday, WGS72
 from sgp4.omm import initialize as initialize_omm
 from sgp4.exporter import export_tle
 
-APP_VERSION = "5.4.0-spacetrack-omm-dedup"
+APP_VERSION = "5.5.0-reentry-auto-stop"
 MU = 3.986004418e14          # m^3/s^2
 RE = 6378137.0               # WGS-84 equatorial radius, m
 J2 = 1.08262668e-3
@@ -1017,8 +1017,8 @@ def get_latest_omm(catalog_id: int):
     if not 1 <= catalog_id <= 999999:
         raise HTTPException(status_code=422, detail="Catalog ID ต้องอยู่ในช่วง 1–999999")
     saved_status = _get_saved_reentry_status(catalog_id)
-    if saved_status and saved_status.get("reentry_confirmed") and str(saved_status.get("confirmation_source") or "").startswith("User-confirmed"):
-        raise HTTPException(status_code=410, detail="วัตถุนี้ได้รับการยืนยัน Re-entry แล้ว ระบบหยุดติดตาม OMM")
+    if saved_status and saved_status.get("reentry_confirmed"):
+        raise HTTPException(status_code=410, detail="วัตถุนี้ได้รับการยืนยัน Re-entry แล้ว (Space-Track หรือผู้ใช้) ระบบหยุดติดตาม OMM")
     now = time.time()
     cached = _OMM_SOURCE_CACHE.get(catalog_id)
     if cached and now - cached[0] < _TLE_CACHE_TTL_SECONDS:

@@ -25,6 +25,10 @@ create index if not exists omm_snapshots_norad_captured_idx
 create index if not exists omm_snapshots_norad_epoch_idx
   on public.omm_snapshots (norad_id, epoch_utc desc);
 
+-- One immutable OMM snapshot per catalog object and GP epoch.
+create unique index if not exists omm_snapshots_norad_epoch_uidx
+  on public.omm_snapshots (norad_id, epoch_utc);
+
 -- Access is server-side only through the DE-ORBIT service-role key.
 alter table public.satellite_catalog enable row level security;
 alter table public.omm_snapshots enable row level security;

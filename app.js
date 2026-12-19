@@ -827,7 +827,7 @@ window.removeFromWatch=removeFromWatch;
 // ===== DE-ORBIT OMM DATABASE MODE =====
 const OMM_PAGE_SIZE=100;
 const OMM_CHART_PAGE_SIZE=500;
-let ommObjects=[],selectedOmmId='',ommBusy=false,ommHistoryCache={},ommChartCache={},ommCharts={};
+let ommObjects=[],selectedOmmId='',ommBusy=false,ommHistoryCache={},ommChartCache={},ommCharts={},ommReentryCache={},ommSearchQuery='';
 function ommEscape(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function ommValue(f,...keys){for(const k of keys){const u=k.toUpperCase(),l=k.toLowerCase();if(f&&f[k]!=null&&f[k]!=='')return f[k];if(f&&f[u]!=null&&f[u]!=='')return f[u];if(f&&f[l]!=null&&f[l]!=='')return f[l];}return null;}
 function ommNum(f,...keys){const v=ommValue(f,...keys);if(v===null)return null;const n=Number(v);return Number.isFinite(n)?n:null;}
@@ -852,7 +852,7 @@ function ommInitDatabase(){
  '<section class="omm-panel"><div class="omm-heading"><div><h2>OMM CATALOG DATABASE</h2><p>ฐานข้อมูลวัตถุวงโคจรและประวัติชุดข้อมูล OMM บน Cloud</p></div><span id="ommDbStatus">กำลังเชื่อมต่อ…</span></div>',
  '<div class="omm-controls"><label>NORAD Catalog ID<input id="ommNewId" type="number" min="1" max="999999" step="1" placeholder="เช่น 101526"></label><button onclick="addOmmObject()">เพิ่มวัตถุ</button><button onclick="refreshAll(true)">อัปเดตทั้งหมด</button></div>',
  '<p class="omm-note">Backend ดึง GP OMM จาก Space-Track แหล่งเดียวและบันทึก Snapshot ลง Supabase · จำกัดการดึงต่อวัตถุอย่างน้อย 1 ชั่วโมง และเว้นคำขอ 12 วินาที · รองรับ Catalog ID 1–999999</p></section>',
- '<section class="omm-panel"><div class="omm-heading"><div><h3>CATALOG WATCHLIST</h3><p>รายการวัตถุที่บันทึกในฐานข้อมูลกลาง</p></div><span id="ommObjectCount">0 objects</span></div><div class="omm-table-wrap"><table class="omm-table"><thead><tr><th>NORAD ID</th><th>Object</th><th>Snapshots</th><th>Latest Epoch (UTC)</th><th>Last captured (UTC)</th><th>Source</th><th></th></tr></thead><tbody id="ommObjectRows"></tbody></table></div></section>',
+ '<section class="omm-panel"><div class="omm-heading"><div><h3>CATALOG WATCHLIST</h3><p>รายการวัตถุที่บันทึกในฐานข้อมูลกลาง</p></div><span id="ommObjectCount">0 objects</span></div><div class="omm-controls"><label>ค้นหาเลข NORAD<input id="ommSearchNorad" type="search" inputmode="numeric" placeholder="พิมพ์เลข NORAD เพื่อค้นหา" oninput="filterOmmCatalog(this.value)"></label></div><div class="omm-table-wrap"><table class="omm-table"><thead><tr><th>NORAD ID</th><th>Object</th><th>สถานะ</th><th>Snapshots</th><th>Latest Epoch (UTC)</th><th>Last captured (UTC)</th><th>Source</th><th></th></tr></thead><tbody id="ommObjectRows"></tbody></table></div></section>',
  '<section class="omm-panel"><div class="omm-heading"><div><h3 id="ommSelectedTitle">OBJECT HISTORY</h3><p id="ommSelectedSub">เลือกวัตถุจากตารางด้านบนเพื่อดูประวัติ</p></div><div class="omm-actions"><button onclick="refreshOmmObject(selectedOmmId,true)">ดึง OMM ล่าสุด</button><button onclick="exportOmmHistory()">ส่งออก JSON ทั้งหมด</button></div></div>',
  '<div class="omm-stats"><div><small>Snapshots</small><strong id="ommStatCount">-</strong></div><div><small>Latest Mean Motion</small><strong id="ommStatMotion">-</strong></div><div><small>Latest Inclination</small><strong id="ommStatInc">-</strong></div><div><small>Latest Eccentricity</small><strong id="ommStatEcc">-</strong></div></div>',
  '<section class="omm-panel" style="margin:0 0 14px;padding:14px"><div class="omm-heading"><div><h3>RE-ENTRY CONFIRMATION</h3><p>ยืนยันสถานะจาก Space-Track SATCAT และเก็บ TIP ฉบับล่าสุดเพียงรายการเดียวเมื่อพบวัน Decay</p></div><button id="ommReentryCheckBtn" onclick="checkOmmReentry()">ตรวจสอบ Re-entry</button></div><div id="ommReentryResult" class="omm-note">ยังไม่ได้ตรวจสอบสถานะ Re-entry ของวัตถุนี้</div></section>',
@@ -874,23 +874,45 @@ async function loadOmmCatalog(){
   ommObjects=(data.items||[]).map(x=>String(x.norad_id)).sort((a,b)=>Number(a)-Number(b));
   if(!selectedOmmId||!ommObjects.includes(selectedOmmId))selectedOmmId=ommObjects[0]||'';
   const summaries=await Promise.all(ommObjects.map(async id=>{
-   try{const h=await ommApi('/api/v1/omm/'+id+'/history?limit=1&offset=0');return{id,total:h.total||0,latest:h.items?.[0]||null};}
-   catch(e){return{id,total:0,latest:null};}
+   try{
+    const [h,state]=await Promise.all([
+     ommApi('/api/v1/omm/'+id+'/history?limit=1&offset=0'),
+     ommApi('/api/v1/reentry/'+id+'/status')
+    ]);
+    return{id,total:h.total||0,latest:h.items?.[0]||null,reentry:state};
+   }catch(e){
+    try{const h=await ommApi('/api/v1/omm/'+id+'/history?limit=1&offset=0');return{id,total:h.total||0,latest:h.items?.[0]||null,reentry:null};}
+    catch(_){return{id,total:0,latest:null,reentry:null};}
+   }
   }));
   ommHistoryCache={};
-  summaries.forEach(x=>{ommHistoryCache[x.id]={items:x.latest?[x.latest]:[],total:x.total,offset:x.latest?1:0,has_more:x.total>1};});
+  summaries.forEach(x=>{
+   ommHistoryCache[x.id]={items:x.latest?[x.latest]:[],total:x.total,offset:x.latest?1:0,has_more:x.total>1};
+   if(x.reentry)ommReentryCache[x.id]=x.reentry;
+  });
   renderOmmDatabase();
   if(selectedOmmId)await loadOmmHistory(selectedOmmId,false);
   if(status)status.textContent='เชื่อมต่อฐานข้อมูลแล้ว · '+ommObjects.length+' วัตถุ';
  }catch(e){if(status)status.textContent=e.message;renderOmmDatabase();}
 }
+function filterOmmCatalog(value){
+ ommSearchQuery=String(value||'').trim().toLowerCase();
+ renderOmmDatabase();
+}
 function renderOmmDatabase(){
  const body=document.getElementById('ommObjectRows');if(!body)return;
  setText('ommObjectCount',ommObjects.length+' objects');
- if(!ommObjects.length){body.innerHTML='<tr><td colspan="7" class="omm-empty">ยังไม่มีวัตถุในฐานข้อมูล เพิ่ม NORAD ID เพื่อเริ่มเก็บข้อมูล</td></tr>';renderOmmHistory();return;}
- body.innerHTML=ommObjects.map(id=>{
-  const cache=ommHistoryCache[id]||{},s=cache.items?.[0];
-  return '<tr class="'+(id===selectedOmmId?'omm-selected':'')+'" onclick="selectOmmObject('+id+')"><td class="omm-mono">'+id+'</td><td>'+ommEscape(s?.object_name||('NORAD '+id))+'</td><td>'+String(cache.total??'…')+'</td><td>'+ommEscape(s?.epoch_utc||'-')+'</td><td>'+ommEscape(s?.captured_at_utc||'-')+'</td><td>'+ommEscape(s?.source||'-')+'</td><td><button class="omm-delete" onclick="event.stopPropagation();removeOmmObject('+id+')">ลบ</button></td></tr>';
+ if(!ommObjects.length){body.innerHTML='<tr><td colspan="8" class="omm-empty">ยังไม่มีวัตถุในฐานข้อมูล เพิ่ม NORAD ID เพื่อเริ่มเก็บข้อมูล</td></tr>';renderOmmHistory();return;}
+ const visible=ommObjects.filter(id=>{
+  const cache=ommHistoryCache[id]||{},name=String(cache.items?.[0]?.object_name||'').toLowerCase();
+  return !ommSearchQuery||id.includes(ommSearchQuery)||name.includes(ommSearchQuery);
+ });
+ if(!visible.length){body.innerHTML='<tr><td colspan="8" class="omm-empty">ไม่พบ NORAD ID ที่ตรงกับคำค้นหา</td></tr>';renderOmmHistory();return;}
+ body.innerHTML=visible.map(id=>{
+  const cache=ommHistoryCache[id]||{},s=cache.items?.[0],reentry=ommReentryCache[id];
+  const state=reentry?.reentry_confirmed?'REENTERED':reentry?.reentry_type==='Pending'?'PENDING':reentry?'ACTIVE':'—';
+  const stateColor=reentry?.reentry_confirmed?'#34d399':reentry?.reentry_type==='Pending'?'#fb923c':'#94a3b8';
+  return '<tr class="'+(id===selectedOmmId?'omm-selected':'')+'" onclick="selectOmmObject('+id+')"><td class="omm-mono">'+id+'</td><td>'+ommEscape(s?.object_name||('NORAD '+id))+'</td><td><strong style="color:'+stateColor+'">'+state+'</strong></td><td>'+String(cache.total??'…')+'</td><td>'+ommEscape(s?.epoch_utc||'-')+'</td><td>'+ommEscape(s?.captured_at_utc||'-')+'</td><td>'+ommEscape(s?.source||'-')+'</td><td><button class="omm-delete" onclick="event.stopPropagation();removeOmmObject('+id+')">ลบ</button></td></tr>';
  }).join('');
  renderOmmHistory();
 }
@@ -1023,7 +1045,7 @@ async function checkOmmReentry(){
  if(target)target.textContent='กำลังตรวจสอบ SATCAT และ TIP จาก Space-Track…';
  try{
   const data=await ommApi('/api/v1/reentry/'+encodeURIComponent(id)+'?force=true');
-  renderOmmReentryStatus(data);
+  ommReentryCache[id]=data;renderOmmDatabase();renderOmmReentryStatus(data);
  }catch(e){if(target)target.textContent='ตรวจสอบไม่สำเร็จ: '+e.message;}
  finally{if(button){button.disabled=false;button.textContent='ตรวจสอบ Re-entry';}}
 }
@@ -1032,7 +1054,16 @@ async function refreshOmmObject(id,force=false,deferCatalog=false){
  if(!id)return;
  const status=document.getElementById('ommDbStatus');
  try{
-  if(status)status.textContent='กำลังตรวจสอบ OMM ของ NORAD '+id+'…';
+  if(status)status.textContent='กำลังตรวจสอบ Re-entry ของ NORAD '+id+'…';
+  const reentry=await ommApi('/api/v1/reentry/'+encodeURIComponent(id));
+  ommReentryCache[String(id)]=reentry;
+  if(String(id)===selectedOmmId)renderOmmReentryStatus(reentry);
+  renderOmmDatabase();
+  if(reentry.reentry_confirmed){
+   if(status)status.textContent='NORAD '+id+' · ยืนยัน Re-entry แล้ว ('+(reentry.decay_date||'ไม่ระบุวันที่')+') · ข้ามการดึง OMM และหยุดติดตาม';
+   return;
+  }
+  if(status)status.textContent='ยังไม่ยืนยัน Re-entry · กำลังตรวจสอบ OMM ของ NORAD '+id+'…';
   const result=await ommApi('/api/v1/omm/'+encodeURIComponent(id),{method:'GET'});
   if(deferCatalog){
    if(String(id)===selectedOmmId)await loadOmmHistory(id,false);
@@ -1043,11 +1074,13 @@ async function refreshOmmObject(id,force=false,deferCatalog=false){
    }
   }else{await loadOmmCatalog();}
   if(status){
-   if(result.snapshot_status==='cached')status.textContent='NORAD '+id+' · ใช้ข้อมูลในแคช ยังไม่ตรวจแหล่งข้อมูลรอบใหม่';
+   if(result.snapshot_status==='cached')status.textContent='NORAD '+id+' · ใช้ข้อมูล OMM ในแคช';
    else if(result.snapshot_saved)status.textContent='NORAD '+id+' · พบข้อมูลเปลี่ยนแปลง บันทึก Snapshot ใหม่แล้ว';
    else status.textContent='NORAD '+id+' · ข้อมูลไม่เปลี่ยน ไม่บันทึก Snapshot ซ้ำ';
   }
- }catch(e){if(status)status.textContent=e.message;}
+ }catch(e){
+  if(status)status.textContent='NORAD '+id+' · ตรวจสอบ Re-entry/OMM ไม่สำเร็จ: '+e.message+' · พักการอัปเดตรอบนี้เพื่อป้องกันการติดตามต่อโดยไม่ทราบสถานะ';
+ }
 }
 async function refreshAll(force=false){
  if(ommBusy)return;ommBusy=true;

@@ -233,9 +233,10 @@ def get_reentry_status(catalog_id: int, force: bool = False):
 
         # Automatic lifecycle checks need only the authoritative decay class;
         # TIP is fetched separately when the user explicitly requests a full check.
-        saved_decay_dt = _parse_utc_timestamp(saved.get("decay_date")) if saved else None
-        saved_decay_is_future = bool(saved_decay_dt and saved_decay_dt > now)
-        if saved and status_fresh and not force and not saved_decay_is_future:
+        saved_decay_pending = bool(
+            saved and saved.get("satcat_record") and not saved.get("reentry_confirmed")
+        )
+        if saved and status_fresh and not force and not saved_decay_pending:
             return _reentry_status_response(saved, cache_hit=True)
 
         # Fetch the authoritative historical confirmation and the latest prediction

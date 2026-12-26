@@ -853,7 +853,7 @@ function ommInitDatabase(){
  '<div class="omm-controls"><label>NORAD Catalog ID<input id="ommNewId" type="number" min="1" max="999999" step="1" placeholder="เช่น 101526"></label><button onclick="addOmmObject()">เพิ่มวัตถุ</button><button onclick="refreshAll(true)">อัปเดตทั้งหมด</button></div>',
  '<p class="omm-note">Backend ดึง GP OMM จาก Space-Track แหล่งเดียวและบันทึก Snapshot ลง Supabase · จำกัดการดึงต่อวัตถุอย่างน้อย 1 ชั่วโมง และเว้นคำขอ 12 วินาที · รองรับ Catalog ID 1–999999</p></section>',
  '<section class="omm-panel"><div class="omm-heading"><div><h3>CATALOG WATCHLIST</h3><p>รายการวัตถุที่บันทึกในฐานข้อมูลกลาง</p></div><span id="ommObjectCount">0 objects</span></div><div class="omm-controls"><label>ค้นหาเลข NORAD<input id="ommSearchNorad" type="search" inputmode="numeric" placeholder="พิมพ์เลข NORAD เพื่อค้นหา" oninput="filterOmmCatalog(this.value)"></label></div><div class="omm-table-wrap"><table class="omm-table"><thead><tr><th>NORAD ID</th><th>Object</th><th>สถานะ</th><th>Snapshots</th><th>Latest Epoch (UTC)</th><th>Last captured (UTC)</th><th>Source</th><th></th></tr></thead><tbody id="ommObjectRows"></tbody></table></div></section>',
- '<section class="omm-panel"><div class="omm-heading"><div><h3 id="ommSelectedTitle">OBJECT HISTORY</h3><p id="ommSelectedSub">เลือกวัตถุจากตารางด้านบนเพื่อดูประวัติ</p></div><div class="omm-actions"><button onclick="refreshOmmObject(selectedOmmId,true)">ดึง OMM ล่าสุด</button><button onclick="exportOmmHistory()">ส่งออก JSON ทั้งหมด</button></div></div>',
+ '<section class="omm-panel"><div class="omm-heading"><div><h3 id="ommSelectedTitle">OBJECT HISTORY</h3><p id="ommSelectedSub">เลือกวัตถุจากตารางด้านบนเพื่อดูประวัติ</p></div><div class="omm-actions"><button onclick="refreshOmmObject(selectedOmmId,true)">ดึง OMM ล่าสุด</button><button onclick="exportOmmHistory()">ส่งออก JSON วัตถุที่เลือก</button></div></div>',
  '<div class="omm-stats"><div><small>Snapshots</small><strong id="ommStatCount">-</strong></div><div><small>Latest Mean Motion</small><strong id="ommStatMotion">-</strong></div><div><small>Latest Inclination</small><strong id="ommStatInc">-</strong></div><div><small>Latest Eccentricity</small><strong id="ommStatEcc">-</strong></div></div>',
  '<section class="omm-panel" style="margin:0 0 14px;padding:14px"><div class="omm-heading"><div><h3>RE-ENTRY CONFIRMATION</h3><p>ยืนยันสถานะจาก Space-Track SATCAT และเก็บ TIP ฉบับล่าสุดเพียงรายการเดียวเมื่อพบวัน Decay</p></div><button id="ommReentryCheckBtn" onclick="checkOmmReentry()">ตรวจสอบ Re-entry</button></div><div id="ommReentryResult" class="omm-note">ยังไม่ได้ตรวจสอบสถานะ Re-entry ของวัตถุนี้</div></section>',
  '<section class="omm-panel" style="margin:0 0 14px;padding:14px"><div class="omm-heading"><div><h3>📈 กราฟองค์ประกอบวงโคจร</h3><p>แสดงการเปลี่ยนแปลงตาม Epoch จากประวัติ OMM ทุก Snapshot ของวัตถุที่เลือก</p></div><span id="ommChartStatus" class="omm-note">กำลังรอข้อมูล</span></div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px"><div style="height:230px"><canvas id="ommAltitudeChart"></canvas></div><div style="height:230px"><canvas id="ommInclinationChart"></canvas></div><div style="height:230px"><canvas id="ommEccentricityChart"></canvas></div><div style="height:230px"><canvas id="ommMeanMotionChart"></canvas></div><div style="height:230px"><canvas id="ommRaanChart"></canvas></div><div style="height:230px"><canvas id="ommBstarChart"></canvas></div></div><p class="omm-note">Perigee/Apogee คำนวณโดยประมาณจาก Mean Motion และ Eccentricity ไม่ใช่ค่าความสูงจากการวัดโดยตรง · กราฟอื่นแสดงค่าจาก OMM ตาม Epoch</p></section>',
@@ -1098,16 +1098,23 @@ function addOmmObject(){
  selectedOmmId=id;input.value='';refreshOmmObject(id,true);
 }
 async function exportOmmHistory(){
+ const id=String(selectedOmmId||'').trim();
+ if(!id){setText('ommDbStatus','กรุณาเลือกวัตถุจาก CATALOG WATCHLIST ก่อนส่งออก');return;}
  try{
-  const objects=[];
-  for(const id of ommObjects){
-   let offset=0,items=[],hasMore=true;
-   while(hasMore){const page=await ommApi('/api/v1/omm/'+id+'/history?limit=500&offset='+offset);items=items.concat(page.items||[]);offset+=page.items?.length||0;hasMore=!!page.has_more;if(!page.items?.length)break;}
-   objects.push({norad_id:Number(id),snapshots:items});
+  setText('ommDbStatus','กำลังส่งออกประวัติ OMM ของ NORAD '+id+'…');
+  let offset=0,items=[],hasMore=true;
+  while(hasMore){
+   const page=await ommApi('/api/v1/omm/'+encodeURIComponent(id)+'/history?limit=500&offset='+offset);
+   const batch=page.items||[];
+   items=items.concat(batch);
+   offset+=batch.length;
+   hasMore=!!page.has_more&&batch.length>0;
   }
+  const objects=[{norad_id:Number(id),snapshots:items}];
   const payload={schema:'de-orbit-omm-history-v2',exported_at_utc:new Date().toISOString(),objects};
   const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');
-  a.href=url;a.download='de-orbit-omm-database.json';a.click();URL.revokeObjectURL(url);
+  a.href=url;a.download='de-orbit-omm-'+id+'-history.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  setText('ommDbStatus','ส่งออก NORAD '+id+' สำเร็จ · '+items.length+' Snapshots');
  }catch(e){setText('ommDbStatus','ส่งออกไม่สำเร็จ: '+e.message);}
 }
 window.checkOmmReentry=checkOmmReentry;

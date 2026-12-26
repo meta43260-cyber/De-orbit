@@ -256,9 +256,12 @@ def get_reentry_status(catalog_id: int, force: bool = False):
 
         historical_candidates = []
         for record in decay_records:
-            record_type = str(record.get("TYPE") or "").strip().lower()
+            # Records returned by the dedicated Space-Track "decay" class are
+            # decay messages; many valid rows do not include a TYPE field.
+            # A parseable DECAY_EPOCH at or before now is therefore sufficient
+            # confirmation. Do not require TYPE == Historical for this class.
             record_decay_dt = _parse_utc_timestamp(_decay_value(record))
-            if record_type == "historical" and record_decay_dt and record_decay_dt <= now:
+            if record_decay_dt and record_decay_dt <= now:
                 historical_candidates.append(record)
         decay_record = historical_candidates[0] if historical_candidates else (
             decay_records[0] if decay_records else None

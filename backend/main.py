@@ -248,8 +248,6 @@ def get_reentry_status(catalog_id: int, force: bool = False):
         # qualifying historical record.
         decay_records = _fetch_reentry_class("decay", catalog_id, 50)
         satcat_records = _fetch_reentry_class("satcat", catalog_id, 10)
-        satcat_record = satcat_records[0] if satcat_records else None
-
         def _decay_value(record):
             if not isinstance(record, dict):
                 return None
@@ -259,13 +257,24 @@ def get_reentry_status(catalog_id: int, force: bool = False):
         historical_candidates = []
         for record in decay_records:
             record_type = str(record.get("TYPE") or "").strip().lower()
-            record_source = str(record.get("SOURCE") or "").strip().lower()
             record_decay_dt = _parse_utc_timestamp(_decay_value(record))
             if record_type == "historical" and record_decay_dt and record_decay_dt <= now:
                 historical_candidates.append(record)
         decay_record = historical_candidates[0] if historical_candidates else (
             decay_records[0] if decay_records else None
         )
+
+        # SATCAT may return newer non-historical rows before the historical
+        # decay confirmation. Prefer the newest qualifying Historical row
+        # anywhere in the bounded result set, not merely records[0].
+        satcat_historical_candidates = []
+        for record in satcat_records:
+            record_type = str(record.get("TYPE") or "").strip().lower()
+            record_decay_dt = _parse_utc_timestamp(_decay_value(record))
+            if record_type == "historical" and record_decay_dt and record_decay_dt <= now:
+                satcat_historical_candidates.append(record)
+        satcat_record = (satcat_historical_candidates[0] if satcat_historical_candidates
+                         else (satcat_records[0] if satcat_records else None))
 
         if force:
             tip_records = _fetch_reentry_class("tip", catalog_id, 1)

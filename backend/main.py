@@ -276,6 +276,24 @@ def get_reentry_status(catalog_id: int, force: bool = False):
         satcat_record = (satcat_historical_candidates[0] if satcat_historical_candidates
                          else (satcat_records[0] if satcat_records else None))
 
+        # Focused diagnostics for NORAD re-entry source selection.
+        print("[REENTRY_DIAG]", json.dumps({
+            "norad_id": catalog_id,
+            "decay_count": len(decay_records),
+            "satcat_count": len(satcat_records),
+            "satcat_rows": [{
+                "TYPE": r.get("TYPE"), "SOURCE": r.get("SOURCE"),
+                "MSG_EPOCH": r.get("MSG_EPOCH"), "DECAY_EPOCH": _decay_value(r),
+                "NORAD_CAT_ID": r.get("NORAD_CAT_ID"), "SATNAME": r.get("SATNAME")
+            } for r in satcat_records if isinstance(r, dict)],
+            "decay_rows": [{
+                "TYPE": r.get("TYPE"), "MSG_EPOCH": r.get("MSG_EPOCH"),
+                "DECAY_EPOCH": _decay_value(r)
+            } for r in decay_records[:5] if isinstance(r, dict)],
+            "selected_satcat_type": (satcat_record or {}).get("TYPE"),
+            "selected_satcat_decay": _decay_value(satcat_record) if satcat_record else None
+        }, ensure_ascii=False), flush=True)
+
         if force:
             tip_records = _fetch_reentry_class("tip", catalog_id, 1)
             latest_prediction = tip_records[0] if tip_records else None

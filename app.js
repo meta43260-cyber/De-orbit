@@ -1099,7 +1099,7 @@ function addOmmObject(){
 }
 async function exportOmmHistory(requestedId=selectedOmmId){
  const id=String(requestedId||'').trim();
- if(!/^\\d{1,6}$/.test(id)){setText('ommDbStatus','กรุณาเลือกวัตถุจาก CATALOG WATCHLIST ก่อนส่งออก');return;}
+ if(!/^\d{1,6}$/.test(id)){setText('ommDbStatus','กรุณาเลือกวัตถุจาก CATALOG WATCHLIST ก่อนส่งออก');return;}
  try{
   setText('ommDbStatus','กำลังส่งออกเฉพาะ NORAD '+id+'…');
   let offset=0,items=[],hasMore=true;

@@ -242,10 +242,30 @@ def get_reentry_status(catalog_id: int, force: bool = False):
         # Space-Track exposes completed re-entries through both the dedicated
         # decay class and SATCAT Historical records. Check both: some objects
         # appear in SATCAT but have no decay_msg row.
-        decay_records = _fetch_reentry_class("decay", catalog_id, 1)
-        satcat_records = _fetch_reentry_class("satcat", catalog_id, 1)
-        decay_record = decay_records[0] if decay_records else None
+        # Do not inspect only the newest row: the newest Decay/Reentry entry
+        # may be a TIP prediction while the completed SATCAT Historical row is
+        # slightly older. Scan a bounded recent window and select the newest
+        # qualifying historical record.
+        decay_records = _fetch_reentry_class("decay", catalog_id, 50)
+        satcat_records = _fetch_reentry_class("satcat", catalog_id, 10)
         satcat_record = satcat_records[0] if satcat_records else None
+
+        def _decay_value(record):
+            if not isinstance(record, dict):
+                return None
+            return (record.get("DECAY_EPOCH") or record.get("DECAY_DATE")
+                    or record.get("DECAY") or record.get("DECAY_DATE_UTC"))
+
+        historical_candidates = []
+        for record in decay_records:
+            record_type = str(record.get("TYPE") or "").strip().lower()
+            record_source = str(record.get("SOURCE") or "").strip().lower()
+            record_decay_dt = _parse_utc_timestamp(_decay_value(record))
+            if record_type == "historical" and record_decay_dt and record_decay_dt <= now:
+                historical_candidates.append(record)
+        decay_record = historical_candidates[0] if historical_candidates else (
+            decay_records[0] if decay_records else None
+        )
 
         if force:
             tip_records = _fetch_reentry_class("tip", catalog_id, 1)
@@ -258,12 +278,6 @@ def get_reentry_status(catalog_id: int, force: bool = False):
         was_confirmed = bool(saved and saved.get("reentry_confirmed"))
         saved_source = str((saved or {}).get("confirmation_source") or "")
         saved_is_manual = saved_source.startswith("User-confirmed")
-
-        def _decay_value(record):
-            if not isinstance(record, dict):
-                return None
-            return (record.get("DECAY_EPOCH") or record.get("DECAY_DATE")
-                    or record.get("DECAY") or record.get("DECAY_DATE_UTC"))
 
         satcat_type = str((satcat_record or {}).get("TYPE") or "").strip().lower()
         satcat_source = str((satcat_record or {}).get("SOURCE") or "satcat").strip()

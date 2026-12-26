@@ -114,13 +114,26 @@ _REENTRY_TIP_TTL_SECONDS = 60 * 60
 def _parse_utc_timestamp(value):
     if not value:
         return None
+    raw = str(value).strip()
+    # Space-Track timestamps may use a space separator and a one-digit hour,
+    # e.g. "2026-12-24 0:00:00". fromisoformat rejects that hour format,
+    # so accept the documented Space-Track date/time forms explicitly too.
     try:
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc)
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except (TypeError, ValueError):
-        return None
+        parsed = None
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M",
+                    "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M"):
+            try:
+                parsed = datetime.strptime(raw, fmt)
+                break
+            except (TypeError, ValueError):
+                continue
+        if parsed is None:
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 def _reentry_status_response(row: dict, cache_hit: bool = False) -> dict:

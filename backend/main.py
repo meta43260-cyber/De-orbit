@@ -243,13 +243,19 @@ def get_reentry_status(catalog_id: int, force: bool = False):
         tip_checked_at = _parse_utc_timestamp(saved.get("tip_checked_at_utc")) if saved else None
         tip_fresh = bool(tip_checked_at and 0 <= (now - tip_checked_at).total_seconds() < _REENTRY_TIP_TTL_SECONDS)
         saved_tip = saved.get("latest_tip") if saved else None
+        saved_confirmation_record = saved.get("satcat_record") if saved else None
+        saved_record_type = str((saved_confirmation_record or {}).get("TYPE") or "").strip().lower()
+        # A previously misclassified Prediction row must never be served as a
+        # cached confirmation. Re-check Space-Track and downgrade it if needed.
+        saved_prediction_conflict = saved_record_type == "prediction"
 
         # Automatic lifecycle checks need only the authoritative decay class;
         # TIP is fetched separately when the user explicitly requests a full check.
         saved_decay_pending = bool(
             saved and saved.get("satcat_record") and not saved.get("reentry_confirmed")
         )
-        if saved and status_fresh and not force and not saved_decay_pending:
+        if (saved and status_fresh and not force and not saved_decay_pending
+                and not saved_prediction_conflict):
             return _reentry_status_response(saved, cache_hit=True)
 
         # Space-Track exposes completed re-entries through both the dedicated
@@ -269,12 +275,14 @@ def get_reentry_status(catalog_id: int, force: bool = False):
 
         historical_candidates = []
         for record in decay_records:
-            # Records returned by the dedicated Space-Track "decay" class are
-            # decay messages; many valid rows do not include a TYPE field.
-            # A parseable DECAY_EPOCH at or before now is therefore sufficient
-            # confirmation. Do not require TYPE == Historical for this class.
+            # Space-Track may expose Prediction rows even through a decay query.
+            # Explicit TYPE=Prediction is forecast-only and must never confirm.
+            # A dedicated decay-class row with no TYPE, or TYPE=Historical,
+            # remains valid evidence when its decay epoch is in the past.
+            record_type = str(record.get("TYPE") or "").strip().lower()
             record_decay_dt = _parse_utc_timestamp(_decay_value(record))
-            if record_decay_dt and record_decay_dt <= now:
+            if (record_type != "prediction" and record_decay_dt
+                    and record_decay_dt <= now):
                 historical_candidates.append(record)
         decay_record = historical_candidates[0] if historical_candidates else (
             decay_records[0] if decay_records else None
@@ -339,6 +347,19 @@ def get_reentry_status(catalog_id: int, force: bool = False):
                               or (decay_record or {}).get("SATNAME")
                               or (latest_prediction or {}).get("SATNAME")
                               or (saved or {}).get("object_name") or f"NORAD {catalog_id}").strip()
+        elif ((decay_record and str(decay_record.get("TYPE") or "").strip().lower() == "prediction")
+              or (satcat_record and str(satcat_record.get("TYPE") or "").strip().lower() == "prediction")):
+            # An explicit Prediction classification overrides stale automatic
+            # confirmation state, even when its predicted DECAY_EPOCH is past.
+            prediction_record = (decay_record if decay_record and
+                                 str(decay_record.get("TYPE") or "").strip().lower() == "prediction"
+                                 else satcat_record)
+            object_name = str(prediction_record.get("SATNAME") or prediction_record.get("OBJECT_NAME")
+                              or (saved or {}).get("object_name") or f"NORAD {catalog_id}").strip()
+            decay_date = _decay_value(prediction_record)
+            confirmed = False
+            confirmation_source = "Space-Track Prediction (forecast only; pending)"
+            confirmation_record = prediction_record
         elif decay_record:
             object_name = str(decay_record.get("SATNAME") or decay_record.get("OBJECT_NAME")
                               or (satcat_record or {}).get("SATNAME")

@@ -283,15 +283,20 @@ def get_reentry_status(catalog_id: int, force: bool = False):
                 return False
             record_type = str(record.get("TYPE") or "").strip().lower()
             record_source = str(record.get("SOURCE") or "").strip().lower()
+            # Space-Track 60day_msg is a forecast message, just like TIP_msg.
+            # It must never confirm re-entry even after its forecast decay epoch passes.
             return (record_type == "prediction" or "tip" in record_source
-                    or "prediction" in record_source)
+                    or "prediction" in record_source or "60day" in record_source)
 
         def _is_confirmed_decay_record(record):
             if not isinstance(record, dict) or _is_prediction_record(record):
                 return False
             record_type = str(record.get("TYPE") or "").strip().lower()
             record_source = str(record.get("SOURCE") or "").strip().lower()
-            return record_type == "historical" or "decay_msg" in record_source
+            # In the decay class, SOURCE=satcat is the completed SATCAT decay
+            # record. It is authoritative when its DECAY_EPOCH is in the past.
+            return (record_type == "historical" or "decay_msg" in record_source
+                    or record_source == "satcat")
 
         historical_candidates = []
         for record in decay_records:

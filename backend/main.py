@@ -236,7 +236,9 @@ def get_reentry_status(catalog_id: int, force: bool = False):
     with _REENTRY_STATUS_LOCK:
         now = datetime.now(timezone.utc)
         saved = _get_saved_reentry_status(catalog_id)
-        if saved and saved.get("reentry_confirmed") and str(saved.get("confirmation_source") or "").startswith("User-confirmed"):
+        saved_source = str((saved or {}).get("confirmation_source") or "")
+        saved_is_manual = saved_source.startswith("User-confirmed")
+        if saved and saved.get("reentry_confirmed") and saved_is_manual:
             return _reentry_status_response(saved, cache_hit=True)
         checked_at = _parse_utc_timestamp(saved.get("checked_at_utc")) if saved else None
         status_fresh = bool(checked_at and 0 <= (now - checked_at).total_seconds() < _REENTRY_SATCAT_TTL_SECONDS)
@@ -257,7 +259,8 @@ def get_reentry_status(catalog_id: int, force: bool = False):
             saved and saved.get("satcat_record") and not saved.get("reentry_confirmed")
         )
         if (saved and status_fresh and not force and not saved_decay_pending
-                and not saved_prediction_conflict):
+                and not saved_prediction_conflict
+                and not (saved.get("reentry_confirmed") and not saved_is_manual)):
             return _reentry_status_response(saved, cache_hit=True)
 
         # Space-Track exposes completed re-entries through both the dedicated
@@ -327,7 +330,10 @@ def get_reentry_status(catalog_id: int, force: bool = False):
             "selected_satcat_decay": _decay_value(satcat_record) if satcat_record else None
         }, ensure_ascii=False), flush=True)
 
-        if force:
+        if force or (saved and saved.get("reentry_confirmed") and not saved_is_manual):
+            # Revalidate automatic confirmations against the latest TIP as well;
+            # an old prediction must not remain Reentered merely because its
+            # predicted decay epoch has since passed.
             tip_records = _fetch_reentry_class("tip", catalog_id, 1)
             latest_prediction = tip_records[0] if tip_records else None
             tip_checked_now = now.isoformat()
@@ -336,8 +342,6 @@ def get_reentry_status(catalog_id: int, force: bool = False):
             tip_checked_now = (saved or {}).get("tip_checked_at_utc")
 
         was_confirmed = bool(saved and saved.get("reentry_confirmed"))
-        saved_source = str((saved or {}).get("confirmation_source") or "")
-        saved_is_manual = saved_source.startswith("User-confirmed")
 
         satcat_type = str((satcat_record or {}).get("TYPE") or "").strip().lower()
         satcat_source = str((satcat_record or {}).get("SOURCE") or "satcat").strip()
@@ -356,11 +360,13 @@ def get_reentry_status(catalog_id: int, force: bool = False):
                               or (decay_record or {}).get("SATNAME")
                               or (latest_prediction or {}).get("SATNAME")
                               or (saved or {}).get("object_name") or f"NORAD {catalog_id}").strip()
-        elif (_is_prediction_record(decay_record) or _is_prediction_record(satcat_record)):
+        elif (_is_prediction_record(decay_record) or _is_prediction_record(satcat_record)
+              or _is_prediction_record(latest_prediction)):
             # Explicit TYPE=Prediction or SOURCE=TIP_msg overrides stale automatic
             # confirmation state, even when its predicted DECAY_EPOCH is past.
             prediction_record = (decay_record if _is_prediction_record(decay_record)
-                                 else satcat_record)
+                                 else satcat_record if _is_prediction_record(satcat_record)
+                                 else latest_prediction)
             object_name = str(prediction_record.get("SATNAME") or prediction_record.get("OBJECT_NAME")
                               or (saved or {}).get("object_name") or f"NORAD {catalog_id}").strip()
             decay_date = _decay_value(prediction_record)

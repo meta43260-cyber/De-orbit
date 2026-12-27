@@ -366,20 +366,9 @@ def get_reentry_status(catalog_id: int, force: bool = False):
                               or (decay_record or {}).get("SATNAME")
                               or (latest_prediction or {}).get("SATNAME")
                               or (saved or {}).get("object_name") or f"NORAD {catalog_id}").strip()
-        elif (_is_prediction_record(decay_record) or _is_prediction_record(satcat_record)
-              or _is_prediction_record(latest_prediction)):
-            # Explicit TYPE=Prediction or SOURCE=TIP_msg overrides stale automatic
-            # confirmation state, even when its predicted DECAY_EPOCH is past.
-            prediction_record = (decay_record if _is_prediction_record(decay_record)
-                                 else satcat_record if _is_prediction_record(satcat_record)
-                                 else latest_prediction)
-            object_name = str(prediction_record.get("SATNAME") or prediction_record.get("OBJECT_NAME")
-                              or (saved or {}).get("object_name") or f"NORAD {catalog_id}").strip()
-            decay_date = _decay_value(prediction_record)
-            confirmed = False
-            confirmation_source = "Space-Track Prediction (forecast only; pending)"
-            confirmation_record = prediction_record
         elif decay_record and _is_confirmed_decay_record(decay_record):
+            # A verified Historical/decay_msg record is object-specific proof of
+            # completed decay. A separate TIP Prediction must not downgrade it.
             object_name = str(decay_record.get("SATNAME") or decay_record.get("OBJECT_NAME")
                               or (satcat_record or {}).get("SATNAME")
                               or (latest_prediction or {}).get("SATNAME")
@@ -389,6 +378,19 @@ def get_reentry_status(catalog_id: int, force: bool = False):
             confirmation_source = ("Space-Track class/decay (decay_msg)"
                                    if confirmed else "Space-Track class/decay (future/invalid date; pending)")
             confirmation_record = decay_record
+        elif (_is_prediction_record(decay_record) or _is_prediction_record(satcat_record)
+              or _is_prediction_record(latest_prediction)):
+            # Prediction-only evidence remains pending; it cannot erase a
+            # separately verified Historical/decay_msg record for this NORAD.
+            prediction_record = (decay_record if _is_prediction_record(decay_record)
+                                 else satcat_record if _is_prediction_record(satcat_record)
+                                 else latest_prediction)
+            object_name = str(prediction_record.get("SATNAME") or prediction_record.get("OBJECT_NAME")
+                              or (saved or {}).get("object_name") or f"NORAD {catalog_id}").strip()
+            decay_date = _decay_value(prediction_record)
+            confirmed = False
+            confirmation_source = "Space-Track Prediction (forecast only; pending)"
+            confirmation_record = prediction_record
         elif decay_record:
             # A decay-class row without explicit decay_msg/Historical evidence
             # remains pending even if its predicted DECAY_EPOCH is in the past.

@@ -286,14 +286,20 @@ def get_reentry_status(catalog_id: int, force: bool = False):
             return (record_type == "prediction" or "tip" in record_source
                     or "prediction" in record_source)
 
+        def _is_confirmed_decay_record(record):
+            if not isinstance(record, dict) or _is_prediction_record(record):
+                return False
+            record_type = str(record.get("TYPE") or "").strip().lower()
+            record_source = str(record.get("SOURCE") or "").strip().lower()
+            return record_type == "historical" or "decay_msg" in record_source
+
         historical_candidates = []
         for record in decay_records:
-            # Space-Track may expose Prediction rows even through a decay query.
-            # Explicit TYPE=Prediction is forecast-only and must never confirm.
-            # A dedicated decay-class row with no TYPE, or TYPE=Historical,
-            # remains valid evidence when its decay epoch is in the past.
+            # Only an explicit Historical or decay_msg record is confirmation.
+            # A past DECAY_EPOCH alone is not proof: an old TIP prediction may
+            # have a forecast date that has since elapsed.
             record_decay_dt = _parse_utc_timestamp(_decay_value(record))
-            if (not _is_prediction_record(record) and record_decay_dt
+            if (_is_confirmed_decay_record(record) and record_decay_dt
                     and record_decay_dt <= now):
                 historical_candidates.append(record)
         decay_record = historical_candidates[0] if historical_candidates else (
@@ -373,7 +379,7 @@ def get_reentry_status(catalog_id: int, force: bool = False):
             confirmed = False
             confirmation_source = "Space-Track Prediction (forecast only; pending)"
             confirmation_record = prediction_record
-        elif decay_record:
+        elif decay_record and _is_confirmed_decay_record(decay_record):
             object_name = str(decay_record.get("SATNAME") or decay_record.get("OBJECT_NAME")
                               or (satcat_record or {}).get("SATNAME")
                               or (latest_prediction or {}).get("SATNAME")
@@ -382,6 +388,17 @@ def get_reentry_status(catalog_id: int, force: bool = False):
             confirmed = bool(decay_dt_from_class and decay_dt_from_class <= now)
             confirmation_source = ("Space-Track class/decay (decay_msg)"
                                    if confirmed else "Space-Track class/decay (future/invalid date; pending)")
+            confirmation_record = decay_record
+        elif decay_record:
+            # A decay-class row without explicit decay_msg/Historical evidence
+            # remains pending even if its predicted DECAY_EPOCH is in the past.
+            object_name = str(decay_record.get("SATNAME") or decay_record.get("OBJECT_NAME")
+                              or (satcat_record or {}).get("SATNAME")
+                              or (latest_prediction or {}).get("SATNAME")
+                              or (saved or {}).get("object_name") or f"NORAD {catalog_id}").strip()
+            decay_date = decay_date_from_class
+            confirmed = False
+            confirmation_source = "Space-Track decay prediction/ambiguous row (pending)"
             confirmation_record = decay_record
         elif was_confirmed or saved_is_manual:
             object_name = saved.get("object_name") or f"NORAD {catalog_id}"

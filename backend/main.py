@@ -941,8 +941,19 @@ def _run_omm_batch_job(job_id: str, catalog_ids: list[int]):
                         "reentry": status,
                     }
                 else:
-                    eligible.append(catalog_id)
-                    job["items"][str(catalog_id)] = {"status": "queued"}
+                    cached = _OMM_SOURCE_CACHE.get(catalog_id)
+                    if cached and time.time() - cached[0] < _TLE_CACHE_TTL_SECONDS:
+                        cached_result = cached[1]
+                        job["items"][str(catalog_id)] = {
+                            "status": "success",
+                            "name": cached_result.get("name"),
+                            "epoch_utc": cached_result.get("epoch_utc"),
+                            "snapshot_saved": False,
+                            "snapshot_status": "cached",
+                        }
+                    else:
+                        eligible.append(catalog_id)
+                        job["items"][str(catalog_id)] = {"status": "queued"}
             except Exception as exc:
                 job["items"][str(catalog_id)] = {
                     "status": "error",
@@ -960,8 +971,8 @@ def _run_omm_batch_job(job_id: str, catalog_ids: list[int]):
             ids_csv = ",".join(str(x) for x in chunk)
             path = ("basicspacedata/query/class/gp/NORAD_CAT_ID/" + ids_csv
                     + "/orderby/EPOCH%20desc/format/json")
-            raw = _spacetrack_get(path)
             try:
+                raw = _spacetrack_get(path)
                 records = json.loads(raw or "[]")
                 if not isinstance(records, list):
                     raise ValueError("Space-Track ส่งข้อมูล GP ไม่ใช่รายการ JSON")

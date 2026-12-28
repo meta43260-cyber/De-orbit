@@ -851,7 +851,7 @@ function ommInitDatabase(){
  main.innerHTML=[
  '<section class="omm-panel"><div class="omm-heading"><div><h2>OMM CATALOG DATABASE</h2><p>ฐานข้อมูลวัตถุวงโคจรและประวัติชุดข้อมูล OMM บน Cloud</p></div><span id="ommDbStatus">กำลังเชื่อมต่อ…</span></div>',
  '<div class="omm-controls"><label>NORAD Catalog ID<input id="ommNewId" type="number" min="1" max="999999" step="1" placeholder="เช่น 101526"></label><button onclick="addOmmObject()">เพิ่มวัตถุ</button><button onclick="refreshAll(true)">อัปเดตทั้งหมด</button></div>',
- '<p class="omm-note">Backend ดึง GP OMM จาก Space-Track แหล่งเดียวและบันทึก Snapshot ลง Supabase · จำกัดการดึงต่อวัตถุอย่างน้อย 1 ชั่วโมง และเว้นคำขอ 12 วินาที · รองรับ Catalog ID 1–999999</p></section>',
+ '<p class="omm-note">Backend ดึง GP OMM จาก Space-Track แหล่งเดียว · Update All ใช้คำขอแบบกลุ่ม ลดการรอทีละวัตถุ · บันทึก Snapshot เฉพาะ Epoch ใหม่</p>', '<div id="ommUpdateProgress" class="omm-note" style="display:none;margin-top:10px"><div style="display:flex;justify-content:space-between;gap:10px"><strong id="ommUpdatePhase">เตรียมอัปเดต…</strong><span id="ommUpdateCount">0/0</span></div><div style="height:8px;background:#26364d;border-radius:99px;overflow:hidden;margin-top:8px"><div id="ommUpdateBar" style="height:8px;width:0%;background:#34d399;transition:width .2s"></div></div><div id="ommUpdateDetail" style="margin-top:6px">กำลังเริ่มงานเบื้องหลัง</div></div></section>',
  '<section class="omm-panel"><div class="omm-heading"><div><h3>CATALOG WATCHLIST</h3><p>รายการวัตถุที่บันทึกในฐานข้อมูลกลาง</p></div><span id="ommObjectCount">0 objects</span></div><div class="omm-controls"><label>ค้นหาเลข NORAD<input id="ommSearchNorad" type="search" inputmode="numeric" placeholder="พิมพ์เลข NORAD เพื่อค้นหา" oninput="filterOmmCatalog(this.value)"></label></div><div class="omm-table-wrap"><table class="omm-table"><thead><tr><th>NORAD ID</th><th>Object</th><th>สถานะ</th><th>Snapshots</th><th>Latest Epoch (UTC)</th><th>Last captured (UTC)</th><th>Source</th><th></th></tr></thead><tbody id="ommObjectRows"></tbody></table></div></section>',
  '<section class="omm-panel"><div class="omm-heading"><div><h3 id="ommSelectedTitle">OBJECT HISTORY</h3><p id="ommSelectedSub">เลือกวัตถุจากตารางด้านบนเพื่อดูประวัติ</p></div><div class="omm-actions"><button onclick="refreshOmmObject(selectedOmmId,true)">ดึง OMM ล่าสุด</button><button onclick="exportOmmHistory(selectedOmmId)">ส่งออก JSON วัตถุที่เลือก</button></div></div>',
  '<div class="omm-stats"><div><small>Snapshots</small><strong id="ommStatCount">-</strong></div><div><small>Latest Mean Motion</small><strong id="ommStatMotion">-</strong></div><div><small>Latest Inclination</small><strong id="ommStatInc">-</strong></div><div><small>Latest Eccentricity</small><strong id="ommStatEcc">-</strong></div></div>',
@@ -1084,13 +1084,58 @@ async function refreshOmmObject(id,force=false,deferCatalog=false){
  }
 }
 async function refreshAll(force=false){
- if(ommBusy)return;ommBusy=true;
+ if(ommBusy)return;
+ const ids=ommObjects.slice();
+ if(!ids.length){setText('ommDbStatus','ไม่มีวัตถุใน CATALOG WATCHLIST');return;}
+ ommBusy=true;
+ const button=Array.from(document.querySelectorAll('.omm-controls button')).find(b=>b.textContent.includes('อัปเดตทั้งหมด'));
+ const panel=document.getElementById('ommUpdateProgress');
+ const phase=document.getElementById('ommUpdatePhase');
+ const count=document.getElementById('ommUpdateCount');
+ const bar=document.getElementById('ommUpdateBar');
+ const detail=document.getElementById('ommUpdateDetail');
+ const show=(done,total,label,extra)=>{
+  const pct=total?Math.round(done/total*100):0;
+  if(panel)panel.style.display='block';
+  if(phase)phase.textContent=label;
+  if(count)count.textContent=done+'/'+total;
+  if(bar)bar.style.width=pct+'%';
+  if(detail)detail.textContent=extra||'';
+ };
  try{
-  const ids=ommObjects.slice();
-  for(const id of ids)await refreshOmmObject(id,true,true);
+  if(button){button.disabled=true;button.textContent='กำลังอัปเดต…';}
+  show(0,ids.length,'กำลังเริ่มงานเบื้องหลัง','ตรวจสอบสถานะ Re-entry ก่อนดึง OMM');
+  setText('ommDbStatus','กำลังเริ่ม Background Update · '+ids.length+' วัตถุ');
+  const started=await ommApi('/api/v1/omm/batch/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({catalog_ids:ids.map(Number)})});
+  let job=null;
+  while(true){
+   await new Promise(resolve=>setTimeout(resolve,1200));
+   job=await ommApi('/api/v1/omm/batch/jobs/'+encodeURIComponent(started.job_id));
+   const values=Object.values(job.items||{});
+   const done=Number(job.completed||0),total=Number(job.total||ids.length);
+   const success=values.filter(x=>x.status==='success').length;
+   const skipped=values.filter(x=>x.status==='skipped_reentered').length;
+   const errors=values.filter(x=>x.status==='error').length;
+   const label=job.phase==='checking_reentry'?'กำลังตรวจสอบ Re-entry':job.phase==='fetching_omm'?'กำลังดึง OMM แบบกลุ่ม':job.done?'เสร็จสิ้น':'กำลังประมวลผล';
+   show(done,total,label,'สำเร็จ '+success+' · หยุดติดตาม '+skipped+' · ผิดพลาด '+errors+' · '+(job.phase==='fetching_omm'?'กำลังใช้ Space-Track bulk query':''));
+   setText('ommDbStatus',label+' · '+done+'/'+total+' วัตถุ');
+   if(job.done)break;
+  }
   await loadOmmCatalog();
-  const s=document.getElementById('ommDbStatus');if(s)s.textContent='ตรวจสอบครบ '+ids.length+' วัตถุ · '+new Date().toLocaleString('th-TH')+' · บันทึกเฉพาะข้อมูลที่เปลี่ยน';
- }finally{ommBusy=false;}
+  const values=Object.values(job.items||{});
+  const success=values.filter(x=>x.status==='success').length;
+  const skipped=values.filter(x=>x.status==='skipped_reentered').length;
+  const errors=values.filter(x=>x.status==='error').length;
+  show(job.total,job.total,'อัปเดตเสร็จแล้ว','สำเร็จ '+success+' · ยืนยัน Re-entry/ข้าม '+skipped+' · ผิดพลาด '+errors);
+  setText('ommDbStatus','Update All เสร็จแล้ว · สำเร็จ '+success+' · ยืนยัน Re-entry '+skipped+' · ผิดพลาด '+errors+' · '+new Date().toLocaleString('th-TH'));
+  if(selectedOmmId)await loadOmmHistory(selectedOmmId,false);
+ }catch(e){
+  setText('ommDbStatus','Update All ไม่สำเร็จ: '+e.message+' · ข้อมูลเดิมยังคงอยู่');
+  show(0,ids.length,'อัปเดตไม่สำเร็จ',e.message);
+ }finally{
+  ommBusy=false;
+  if(button){button.disabled=false;button.textContent='อัปเดตทั้งหมด';}
+ }
 }
 function addOmmObject(){
  const input=document.getElementById('ommNewId'),id=String(input.value||'').trim();

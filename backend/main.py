@@ -258,9 +258,23 @@ def get_reentry_status(catalog_id: int, force: bool = False):
         saved_decay_pending = bool(
             saved and saved.get("satcat_record") and not saved.get("reentry_confirmed")
         )
-        if (saved and status_fresh and not force and not saved_decay_pending
-                and not saved_prediction_conflict
-                and not (saved.get("reentry_confirmed") and not saved_is_manual)):
+        # Cache pending evidence briefly (1 hour) rather than querying two
+        # rate-limited Space-Track classes on every Update All. This never
+        # upgrades a Prediction to Re-entered: pending remains pending until
+        # the next authoritative refresh. Automatic confirmations and any
+        # confirmation carrying prediction-like evidence are always rechecked.
+        pending_checked_fresh = bool(
+            saved_decay_pending and checked_at
+            and 0 <= (now - checked_at).total_seconds() < min(_REENTRY_SATCAT_TTL_SECONDS, 3600)
+        )
+        cached_pending_safe = bool(saved and not saved.get("reentry_confirmed")
+                                   and (pending_checked_fresh or (status_fresh and not saved_decay_pending)))
+        if (saved and not force and (
+                cached_pending_safe
+                or (status_fresh and not saved_prediction_conflict
+                    and not saved.get("reentry_confirmed"))
+                or (status_fresh and saved_is_manual)
+        )):
             return _reentry_status_response(saved, cache_hit=True)
 
         # Space-Track exposes completed re-entries through both the dedicated

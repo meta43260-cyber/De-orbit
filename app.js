@@ -1106,7 +1106,7 @@ async function refreshAll(force=false){
   if(button){button.disabled=true;button.textContent='กำลังอัปเดต…';}
   show(0,ids.length,'กำลังเริ่มงานเบื้องหลัง','ตรวจสอบสถานะ Re-entry ก่อนดึง OMM');
   setText('ommDbStatus','กำลังเริ่ม Background Update · '+ids.length+' วัตถุ');
-  const started=await ommApi('/api/v1/omm/batch/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({catalog_ids:ids.map(Number)})});
+  const started=await ommApi('/api/v1/omm/batch/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({catalog_ids:ids.map(Number),force:!!force})});
   let job=null;
   while(true){
    await new Promise(resolve=>setTimeout(resolve,1200));

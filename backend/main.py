@@ -915,6 +915,160 @@ _SPACETRACK_LAST_REQUEST = 0.0
 _SPACETRACK_MIN_REQUEST_INTERVAL = 12.1
 
 
+# Background OMM batch jobs. A single Space-Track GP query can return the latest
+# records for many NORAD IDs, avoiding one rate-limited request per object.
+_OMM_BATCH_JOBS: dict[str, dict] = {}
+_OMM_BATCH_JOBS_LOCK = threading.RLock()
+_OMM_BATCH_ACTIVE_JOB: Optional[str] = None
+
+
+class OMMBatchRequest(BaseModel):
+    catalog_ids: list[int] = Field(min_length=1, max_length=1000)
+
+
+def _run_omm_batch_job(job_id: str, catalog_ids: list[int]):
+    global _OMM_BATCH_ACTIVE_JOB
+    job = _OMM_BATCH_JOBS[job_id]
+    try:
+        eligible = []
+        for catalog_id in catalog_ids:
+            try:
+                status = get_reentry_status(catalog_id, force=False)
+                if status.get("reentry_confirmed"):
+                    job["items"][str(catalog_id)] = {
+                        "status": "skipped_reentered",
+                        "message": "ยืนยัน Re-entry แล้ว · หยุดติดตาม",
+                        "reentry": status,
+                    }
+                else:
+                    eligible.append(catalog_id)
+                    job["items"][str(catalog_id)] = {"status": "queued"}
+            except Exception as exc:
+                job["items"][str(catalog_id)] = {
+                    "status": "error",
+                    "message": "ตรวจสอบ Re-entry ไม่สำเร็จ จึงข้ามการดึง OMM เพื่อความปลอดภัย: " + str(exc)[:180],
+                }
+            job["completed"] = sum(1 for v in job["items"].values()
+                                   if v.get("status") not in ("queued", "running"))
+        job["phase"] = "fetching_omm"
+        # Keep chunks modest: the filter is an OR-list of exact catalog IDs,
+        # not a broad catalog download. Each chunk is one Space-Track request.
+        for start in range(0, len(eligible), 25):
+            chunk = eligible[start:start + 25]
+            for catalog_id in chunk:
+                job["items"][str(catalog_id)] = {"status": "running"}
+            ids_csv = ",".join(str(x) for x in chunk)
+            path = ("basicspacedata/query/class/gp/NORAD_CAT_ID/" + ids_csv
+                    + "/orderby/EPOCH%20desc/format/json")
+            raw = _spacetrack_get(path)
+            try:
+                records = json.loads(raw or "[]")
+                if not isinstance(records, list):
+                    raise ValueError("Space-Track ส่งข้อมูล GP ไม่ใช่รายการ JSON")
+            except Exception as exc:
+                for catalog_id in chunk:
+                    job["items"][str(catalog_id)] = {"status": "error", "message": str(exc)[:180]}
+                    job["completed"] += 1
+                continue
+
+            for catalog_id in chunk:
+                key = str(catalog_id)
+                try:
+                    now = time.time()
+                    cached = _OMM_SOURCE_CACHE.get(catalog_id)
+                    if cached and now - cached[0] < _TLE_CACHE_TTL_SECONDS:
+                        result = dict(cached[1])
+                        result["snapshot_saved"] = False
+                        result["snapshot_status"] = "cached"
+                        result["cache"] = {"hit": True,
+                                           "age_seconds": round(now - cached[0]),
+                                           "ttl_seconds": _TLE_CACHE_TTL_SECONDS}
+                    else:
+                        selected = _parse_omm_payload(json.dumps(records), catalog_id)
+                        selected.update({
+                            "source": "Space-Track GP OMM (JSON)",
+                            "source_url": "https://www.space-track.org/" + path,
+                            "relationship": "Official Space-Track GP catalog",
+                            "latency_ms": None,
+                        })
+                        result = {
+                            "catalog_id": catalog_id, "norad_id": catalog_id,
+                            "format": "OMM", "name": selected["name"],
+                            "epoch_utc": selected["epoch_utc"],
+                            "omm_fields": selected["omm_fields"],
+                            "tle_export": selected["tle_export"],
+                            "source": selected["source"], "source_url": selected["source_url"],
+                            "selected_source": selected["source"],
+                            "selection_method": "validated_spacetrack_gp_bulk",
+                            "candidates": [{"source": selected["source"],
+                                            "epoch_utc": selected["epoch_utc"],
+                                            "validation": "passed"}],
+                            "sources_checked": [{"source": selected["source"],
+                                                "status": "ok",
+                                                "epoch_utc": selected["epoch_utc"]}],
+                            "source_independence_note": "Single source configured: Space-Track GP.",
+                            "fetched_at_utc": datetime.now(timezone.utc).isoformat(),
+                            "cache": {"hit": False, "ttl_seconds": _TLE_CACHE_TTL_SECONDS},
+                        }
+                        result["snapshot_saved"] = _persist_omm_snapshot(result)
+                        result["snapshot_status"] = "saved" if result["snapshot_saved"] else "unchanged"
+                        _OMM_SOURCE_CACHE[catalog_id] = (now, result)
+                    job["items"][key] = {
+                        "status": "success",
+                        "name": result["name"],
+                        "epoch_utc": result["epoch_utc"],
+                        "snapshot_saved": bool(result.get("snapshot_saved")),
+                        "snapshot_status": result.get("snapshot_status"),
+                    }
+                except Exception as exc:
+                    job["items"][key] = {"status": "error", "message": str(exc)[:240]}
+                job["completed"] += 1
+        job["phase"] = "finished"
+    except Exception as exc:
+        job["phase"] = "failed"
+        job["error"] = str(exc)[:300]
+    finally:
+        job["finished_at_utc"] = datetime.now(timezone.utc).isoformat()
+        job["done"] = True
+        with _OMM_BATCH_JOBS_LOCK:
+            if _OMM_BATCH_ACTIVE_JOB == job_id:
+                _OMM_BATCH_ACTIVE_JOB = None
+
+
+@app.post("/api/v1/omm/batch/jobs")
+def start_omm_batch_job(payload: OMMBatchRequest):
+    global _OMM_BATCH_ACTIVE_JOB
+    ids = list(dict.fromkeys(int(x) for x in payload.catalog_ids))
+    if any(x < 1 or x > 999999 for x in ids):
+        raise HTTPException(status_code=422, detail="Catalog ID ต้องอยู่ในช่วง 1–999999")
+    with _OMM_BATCH_JOBS_LOCK:
+        if _OMM_BATCH_ACTIVE_JOB and not _OMM_BATCH_JOBS.get(_OMM_BATCH_ACTIVE_JOB, {}).get("done"):
+            raise HTTPException(status_code=409, detail="มีงาน Update All กำลังทำงานอยู่แล้ว")
+        job_id = __import__("uuid").uuid4().hex
+        job = {
+            "job_id": job_id, "total": len(ids), "completed": 0,
+            "phase": "checking_reentry", "done": False, "items": {},
+            "started_at_utc": datetime.now(timezone.utc).isoformat(),
+        }
+        _OMM_BATCH_JOBS[job_id] = job
+        _OMM_BATCH_ACTIVE_JOB = job_id
+        # Retain only the most recent 20 jobs.
+        for old_id in list(_OMM_BATCH_JOBS)[:-20]:
+            _OMM_BATCH_JOBS.pop(old_id, None)
+        thread = threading.Thread(target=_run_omm_batch_job, args=(job_id, ids), daemon=True)
+        thread.start()
+    return {"job_id": job_id, "total": len(ids), "status": "started"}
+
+
+@app.get("/api/v1/omm/batch/jobs/{job_id}")
+def get_omm_batch_job(job_id: str):
+    with _OMM_BATCH_JOBS_LOCK:
+        job = _OMM_BATCH_JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="ไม่พบงาน Update All นี้ หรือ Backend ถูกเริ่มระบบใหม่")
+        return dict(job)
+
+
 def _tle_epoch(line1: str) -> datetime:
     if len(line1) < 32:
         raise ValueError("TLE line 1 is too short to contain an Epoch")

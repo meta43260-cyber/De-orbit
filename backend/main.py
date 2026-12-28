@@ -938,9 +938,10 @@ _OMM_BATCH_ACTIVE_JOB: Optional[str] = None
 
 class OMMBatchRequest(BaseModel):
     catalog_ids: list[int] = Field(min_length=1, max_length=1000)
+    force: bool = False
 
 
-def _run_omm_batch_job(job_id: str, catalog_ids: list[int]):
+def _run_omm_batch_job(job_id: str, catalog_ids: list[int], force: bool = False):
     global _OMM_BATCH_ACTIVE_JOB
     job = _OMM_BATCH_JOBS[job_id]
     try:
@@ -956,7 +957,7 @@ def _run_omm_batch_job(job_id: str, catalog_ids: list[int]):
                     }
                 else:
                     cached = _OMM_SOURCE_CACHE.get(catalog_id)
-                    if cached and time.time() - cached[0] < _TLE_CACHE_TTL_SECONDS:
+                    if cached and not force and time.time() - cached[0] < _TLE_CACHE_TTL_SECONDS:
                         cached_result = cached[1]
                         job["items"][str(catalog_id)] = {
                             "status": "success",
@@ -1001,7 +1002,7 @@ def _run_omm_batch_job(job_id: str, catalog_ids: list[int]):
                 try:
                     now = time.time()
                     cached = _OMM_SOURCE_CACHE.get(catalog_id)
-                    if cached and now - cached[0] < _TLE_CACHE_TTL_SECONDS:
+                    if cached and not force and now - cached[0] < _TLE_CACHE_TTL_SECONDS:
                         result = dict(cached[1])
                         result["snapshot_saved"] = False
                         result["snapshot_status"] = "cached"
@@ -1080,7 +1081,7 @@ def start_omm_batch_job(payload: OMMBatchRequest):
         # Retain only the most recent 20 jobs.
         for old_id in list(_OMM_BATCH_JOBS)[:-20]:
             _OMM_BATCH_JOBS.pop(old_id, None)
-        thread = threading.Thread(target=_run_omm_batch_job, args=(job_id, ids), daemon=True)
+        thread = threading.Thread(target=_run_omm_batch_job, args=(job_id, ids, payload.force), daemon=True)
         thread.start()
     return {"job_id": job_id, "total": len(ids), "status": "started"}
 
